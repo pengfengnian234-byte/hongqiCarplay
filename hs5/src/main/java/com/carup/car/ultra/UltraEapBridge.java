@@ -1206,6 +1206,9 @@ public final class UltraEapBridge {
         return sendAction("followLayout", p);
     }
 
+    private static final long FULL_MAP_FORCE_SYNC_GUARD_MS = 5000L;
+    private static volatile long fullMapForceSyncGuardUntilMs = 0L;
+
     /**
      * 参照实现 ts.f(CarPlayHostActivity, true)（ts.java:2437-2470）：
      * 将当前保存的 Cluster 布局/调色板与 Center 背景布局（空则发 followLayout）同步下发给 native 会话。
@@ -1223,6 +1226,12 @@ public final class UltraEapBridge {
             String[] displayIds = themeDisplayIds(theme);
             UltraThemePackage.Selection sel = UltraThemePackage.currentSelection(app, theme);
             if (sel != null && sel.layoutId != null && !sel.layoutId.isEmpty()) {
+                if (UltraThemePackage.isForceFullMapSyncPending(app)
+                        && UltraThemePackage.FULL_MAP_LAYOUT_ID.equals(sel.layoutId)) {
+                    fullMapForceSyncGuardUntilMs =
+                            android.os.SystemClock.elapsedRealtime() + FULL_MAP_FORCE_SYNC_GUARD_MS;
+                    UltraThemePackage.clearForceFullMapSync(app);
+                }
                 sendLayoutAction("layout", displayIds[0], sel.layoutId,
                         sel.paletteId != null ? sel.paletteId : "", true);
             }
@@ -1769,7 +1778,18 @@ public final class UltraEapBridge {
                                     && (theme.palettes.containsKey(paletteId)
                                     || (layout != null && layout.palettes.contains(paletteId)));
                             if (layout != null && (paletteId == null || paletteOk)) {
-                                if (UltraThemePackage.selectClusterLayout(c, layoutId, paletteId)) {
+                                boolean guardStaleRemote = !UltraThemePackage.FULL_MAP_LAYOUT_ID.equals(layoutId)
+                                        && (UltraThemePackage.isForceFullMapSyncPending(c)
+                                        || android.os.SystemClock.elapsedRealtime() < fullMapForceSyncGuardUntilMs);
+                                if (guardStaleRemote) {
+                                    UltraThemePackage.Selection preferred =
+                                            UltraThemePackage.currentSelection(c, theme);
+                                    if (preferred != null && UltraThemePackage.FULL_MAP_LAYOUT_ID.equals(preferred.layoutId)) {
+                                        sendLayoutAction("layout", display, preferred.layoutId, preferred.paletteId, true);
+                                        Log.i(TAG, "native event " + type + " ignored stale remote layout="
+                                                + layoutId + ", re-pushed MapsMedia");
+                                    }
+                                } else if (UltraThemePackage.syncClusterLayoutFromRemote(c, layoutId, paletteId)) {
                                     UltraThemePackage.Selection sel =
                                             UltraThemePackage.currentSelection(c, theme);
                                     if (sel != null) {

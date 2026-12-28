@@ -45,7 +45,8 @@ public final class UltraThemePackage {
     /** 全幅地图仪表布局（MapsMedia，frame=[[0,0],[1920,720]]），避免未刷 V14 原厂双表盘中间再嵌套一套空白双表盘。 */
     public static final String FULL_MAP_LAYOUT_ID = "DB7C6944-5DFF-58DF-94E9-91006781FA93";
     private static final String KEY_USER_SELECTED_LAYOUT = "user_selected_layout";
-    private static final String KEY_FULL_MAP_MIGRATED = "default_full_map_migrated_v1";
+    private static final String KEY_FULL_MAP_MIGRATED = "default_full_map_migrated_v2";
+    private static final String KEY_FORCE_FULL_MAP_SYNC = "force_full_map_sync_v2";
     private static final int MAX_FILE_BYTES = 2 * 1024 * 1024;
     /** 参照实现 r7.t（r7.java:995）/ r7.r（:1281）：已选主题 identity 的读写位置。 */
     public static final String AIRPLAY_PREFS = "xcertplay_airplay";
@@ -288,7 +289,9 @@ public final class UltraThemePackage {
                     .putString("center_palette", centerPalette)
                     .putBoolean("localDashboard", true)
                     .putInt("bundledThemeHandled", BUNDLED_VERSION)
-                    .putString("localLayout", "livi.clusterFull");
+                    .putString("localLayout", "livi.clusterFull")
+                    .putBoolean(KEY_FULL_MAP_MIGRATED, true)
+                    .putBoolean(KEY_FORCE_FULL_MAP_SYNC, FULL_MAP_LAYOUT_ID.equals(sel.layoutId));
             ed.apply();
             airplay.edit().putString(IDENTITY_KEY, identity).apply();
             Log.i(TAG, "bundled theme installed id=" + theme.id + " layouts=" + theme.clusterLayouts.size()
@@ -412,15 +415,16 @@ public final class UltraThemePackage {
         SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String savedLayout = sp.getString("layout", null);
         String savedPalette = sp.getString("palette", null);
-        if (!sp.getBoolean(KEY_USER_SELECTED_LAYOUT, false)
-                && !sp.getBoolean(KEY_FULL_MAP_MIGRATED, false)
+        if (!sp.getBoolean(KEY_FULL_MAP_MIGRATED, false)
                 && theme.layoutById(FULL_MAP_LAYOUT_ID) != null) {
             Selection migrated = select(theme, FULL_MAP_LAYOUT_ID, savedPalette);
             if (migrated != null) {
                 sp.edit()
                         .putString("layout", migrated.layoutId)
                         .putString("palette", migrated.paletteId)
+                        .putBoolean(KEY_USER_SELECTED_LAYOUT, false)
                         .putBoolean(KEY_FULL_MAP_MIGRATED, true)
+                        .putBoolean(KEY_FORCE_FULL_MAP_SYNC, true)
                         .apply();
                 return migrated;
             }
@@ -428,20 +432,52 @@ public final class UltraThemePackage {
         return select(theme, savedLayout, savedPalette);
     }
 
-    /** 切换仪表布局/调色板并持久化（参照实现 p74.k：layoutId 必须存在）。 */
+    /** 是否需要在下次 Ultra 会话就绪时强制向 iPhone 下发一次 MapsMedia（覆盖 iPhone 旧缓存款式）。 */
+    public static boolean isForceFullMapSyncPending(Context ctx) {
+        if (ctx == null) return false;
+        return ctx.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_FORCE_FULL_MAP_SYNC, false);
+    }
+
+    /** 标记已向 iPhone 推送完一次性全幅地图迁移。 */
+    public static void clearForceFullMapSync(Context ctx) {
+        if (ctx == null) return;
+        ctx.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_FORCE_FULL_MAP_SYNC, false)
+                .apply();
+    }
+
+    /** 用户在车机端显式切换仪表布局/调色板并持久化（参照实现 p74.k：layoutId 必须存在）。 */
     public static boolean selectClusterLayout(Context ctx, String layoutId, String paletteId) {
+        return persistClusterLayout(ctx, layoutId, paletteId, true);
+    }
+
+    /** 同步 iPhone 端下发的仪表布局/调色板（不标记为车机端显式覆盖）。 */
+    public static boolean syncClusterLayoutFromRemote(Context ctx, String layoutId, String paletteId) {
+        return persistClusterLayout(ctx, layoutId, paletteId, false);
+    }
+
+    private static boolean persistClusterLayout(Context ctx, String layoutId, String paletteId, boolean userSelected) {
         if (ctx == null) return false;
         Theme theme = loadTheme(ctx);
         if (theme == null || theme.layoutById(layoutId) == null) return false;
         SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String curPalette = paletteId != null ? paletteId : sp.getString("palette", null);
         Selection sel = select(theme, layoutId, curPalette);
-        sp.edit()
+        SharedPreferences.Editor ed = sp.edit()
                 .putString("layout", sel.layoutId)
                 .putString("palette", sel.paletteId)
-                .putBoolean(KEY_USER_SELECTED_LAYOUT, true)
-                .putBoolean(KEY_FULL_MAP_MIGRATED, true)
-                .apply();
+                .putBoolean(KEY_FULL_MAP_MIGRATED, true);
+        if (userSelected) {
+            ed.putBoolean(KEY_USER_SELECTED_LAYOUT, true)
+                    .putBoolean(KEY_FORCE_FULL_MAP_SYNC, false);
+        } else if (FULL_MAP_LAYOUT_ID.equals(sel.layoutId)) {
+            ed.putBoolean(KEY_FORCE_FULL_MAP_SYNC, false);
+        }
+        ed.apply();
         return true;
     }
 

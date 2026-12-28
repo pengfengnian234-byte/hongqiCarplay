@@ -856,9 +856,7 @@ class CarPlayHostActivity : ComponentActivity() {
             onSwipeUp = ::onThreeFingerSwipeUp,
         )
     }
-    private var edgeSettingsGestureCaptured = false
     private var edgeSettingsGestureEligible = false
-    private var edgeSettingsDownContacts: List<com.shilapi.xcertplay.airplay.AirPlayContact>? = null
     private val shuttingDown = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val reapplyImmersiveRunnable = Runnable {
@@ -5451,9 +5449,7 @@ class CarPlayHostActivity : ComponentActivity() {
         mainHandler.removeCallbacks(gestureTimer)
         gestures.reset()
         heldTouches.clear()
-        edgeSettingsGestureCaptured = false
         edgeSettingsGestureEligible = false
-        edgeSettingsDownContacts = null
     }
 
     private fun scheduleGestureTimer() {
@@ -5546,15 +5542,13 @@ class CarPlayHostActivity : ComponentActivity() {
                     slopPx = ViewConfiguration.get(this).scaledTouchSlop.toFloat(),
                 )
                 heldTouches.clear()
-                edgeSettingsGestureCaptured = shouldCaptureLeftEdgeSettingsGesture(
+                edgeSettingsGestureEligible = shouldCaptureLeftEdgeSettingsGesture(
                     moreGesturesEnabled = moreGesturesToSettings,
                     x = event.x,
                     y = event.y,
                     width = view.width,
                     height = view.height,
                 )
-                edgeSettingsGestureEligible = edgeSettingsGestureCaptured
-                edgeSettingsDownContacts = null
                 CarPlayGestures.Phase.DOWN
             }
             MotionEvent.ACTION_UP -> CarPlayGestures.Phase.UP
@@ -5567,62 +5561,28 @@ class CarPlayHostActivity : ComponentActivity() {
 
         val contacts = mapHostTouchContacts(view, event)
 
-        if (edgeSettingsGestureCaptured) {
+        var openSettingsFromLeftEdge = false
+        if (edgeSettingsGestureEligible) {
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    edgeSettingsDownContacts = contacts
-                    return true
-                }
-                MotionEvent.ACTION_POINTER_DOWN -> {
-                    val down = edgeSettingsDownContacts
-                    edgeSettingsGestureCaptured = false
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
                     edgeSettingsGestureEligible = false
-                    edgeSettingsDownContacts = null
-                    if (down != null) sendCarPlayContacts(down)
-                    sendCarPlayContacts(contacts)
-                    return true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (event.pointerCount != 1 || event.x !in 0f..(view.width / 8f)) {
-                        val down = edgeSettingsDownContacts
-                        edgeSettingsGestureCaptured = false
                         edgeSettingsGestureEligible = false
-                        edgeSettingsDownContacts = null
-                        if (down != null) sendCarPlayContacts(down)
-                        sendCarPlayContacts(contacts)
                     }
-                    return true
                 }
                 MotionEvent.ACTION_UP -> {
-                    val openSettings = shouldOpenMenuOnLeftEdgeUp(
+                    openSettingsFromLeftEdge = shouldOpenMenuOnLeftEdgeUp(
                         eligible = edgeSettingsGestureEligible,
                         x = event.x,
                         y = event.y,
                         width = view.width,
                         height = view.height,
                     )
-                    val down = edgeSettingsDownContacts
-                    edgeSettingsGestureCaptured = false
                     edgeSettingsGestureEligible = false
-                    edgeSettingsDownContacts = null
-                    if (openSettings) {
-                        openSettingsMenu()
-                    } else {
-                        // 左上角轻点（例如 CarPlay Ultra 左侧主驾温控快捷键）未完成整条左侧下滑时，
-                        // 回放 DOWN + UP 给 CarPlay，避免被「单指边缘下滑打开设置」吞掉点击。
-                        if (down != null) sendCarPlayContacts(down)
-                        sendCarPlayContacts(contacts)
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    edgeSettingsGestureCaptured = false
-                    edgeSettingsGestureEligible = false
-                    edgeSettingsDownContacts = null
-                    return true
                 }
             }
-            return true
         }
 
         val fingers = ArrayList<CarPlayGestures.Finger>(event.pointerCount)
@@ -5633,6 +5593,9 @@ class CarPlayHostActivity : ComponentActivity() {
 
         val queued = applyGesture(decision, contacts)
         scheduleGestureTimer()
+        if (openSettingsFromLeftEdge) {
+            openSettingsMenu()
+        }
         if (phase != CarPlayGestures.Phase.MOVE) {
             val why = decision.why?.let { " ($it)" } ?: ""
             Log.i(
