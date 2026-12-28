@@ -664,6 +664,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private var wirelessPermissionsReady = false
     private var wirelessHotspotMode by mutableStateOf(WirelessHotspotMode.WIFI_P2P)
     private var manualHotspotSsid by mutableStateOf("")
+    private var manualHotspotUserConfigured by mutableStateOf(false)
     private var manualHotspotPassphrase by mutableStateOf("")
     private var manualHotspotBand by mutableStateOf(ManualHotspotBand.AUTO)
     private var manualHotspotChannel = 0
@@ -1540,6 +1541,7 @@ class CarPlayHostActivity : ComponentActivity() {
         localMfiCertificateUri = AirPlayPersistence.loadLocalMfiCertificateUri(this)
         localMfiPrivateKeyUri = AirPlayPersistence.loadLocalMfiPrivateKeyUri(this)
         wirelessHotspotMode = AirPlayPersistence.loadWirelessHotspotMode(this)
+        manualHotspotUserConfigured = AirPlayPersistence.hasSavedManualHotspotSsid(this)
         manualHotspotSsid = AirPlayPersistence.loadManualHotspotSsid(this)
         manualHotspotPassphrase = AirPlayPersistence.loadManualHotspotPassphrase(this)
         manualHotspotBand = AirPlayPersistence.loadManualHotspotBand(this)
@@ -4387,6 +4389,7 @@ class CarPlayHostActivity : ComponentActivity() {
         val hevcSw = hevcSoftwareDecoderEnabled
         val identity = airPlayIdentity
         if (needManualReload) {
+            manualHotspotUserConfigured = AirPlayPersistence.hasSavedManualHotspotSsid(this)
             manualHotspotSsid = AirPlayPersistence.loadManualHotspotSsid(this)
             manualHotspotPassphrase = AirPlayPersistence.loadManualHotspotPassphrase(this)
             manualHotspotBand = AirPlayPersistence.loadManualHotspotBand(this)
@@ -6079,9 +6082,10 @@ class CarPlayHostActivity : ComponentActivity() {
                             !hotspotLive &&
                             hs5AutoApError == null,
                         autoApError = hs5AutoApError,
-                        hotspotSsid = hotspotStatus.ssid ?: manualHotspotSsid,
-                        hotspotPassphrase = manualHotspotPassphrase,
+                        hotspotSsid = hotspotStatus.ssid ?: if (hs5AutoApEnabled || manualHotspotUserConfigured) manualHotspotSsid else "",
+                        hotspotPassphrase = if (hs5AutoApEnabled || manualHotspotUserConfigured) manualHotspotPassphrase else "",
                         hotspotChannel = hotspotStatus.channel ?: manualHotspotChannelText.toIntOrNull() ?: manualHotspotChannel,
+                        manualHotspotConfigured = manualHotspotUserConfigured,
                         videoBadge = "${fps}fps ${if (hevcEnabled) "H.265" else "H.264"}",
                         ultraSessionActive = hs5UltraSessionActive,
                         ultraNegotiatedRounds = hs5UltraNegotiatedRounds,
@@ -6126,7 +6130,8 @@ class CarPlayHostActivity : ComponentActivity() {
                                     val manualMissing = wirelessEnabled &&
                                         !hs5AutoApEnabled &&
                                         wirelessHotspotMode == WirelessHotspotMode.MANUAL &&
-                                        (manualHotspotSsid.isBlank() ||
+                                        (!manualHotspotUserConfigured ||
+                                            manualHotspotSsid.isBlank() ||
                                             (manualHotspotSecurity != ManualHotspotSecurity.OPEN &&
                                                 manualHotspotPassphrase.length !in 8..63))
                                     if (manualMissing) {
@@ -6398,12 +6403,13 @@ class CarPlayHostActivity : ComponentActivity() {
                     wifiHighPerformanceEnabled = it
                     AirPlayPersistence.saveWifiHighPerformanceEnabled(this@CarPlayHostActivity, it)
                 },
-                manualHotspotSsid = manualHotspotSsid,
-                manualHotspotPassphrase = manualHotspotPassphrase,
+                manualHotspotSsid = if (manualHotspotUserConfigured) manualHotspotSsid else "",
+                manualHotspotPassphrase = if (manualHotspotUserConfigured) manualHotspotPassphrase else "",
                 manualHotspotBand = manualHotspotBand,
                 manualHotspotChannelText = manualHotspotChannelText,
                 manualHotspotSecurity = manualHotspotSecurity,
                 manualHotspotError = manualHotspotError,
+                manualHotspotConfigured = manualHotspotUserConfigured,
                 onSaveManualHotspot = { ssid, pass, band, channelText, sec ->
                     val trimmedSsid = ssid.trim()
                     val trimmedChannel = channelText.trim()
@@ -6414,6 +6420,7 @@ class CarPlayHostActivity : ComponentActivity() {
                         Toast.makeText(this@CarPlayHostActivity, err, Toast.LENGTH_SHORT).show()
                     } else {
                         manualHotspotSsid = trimmedSsid
+                        manualHotspotUserConfigured = trimmedSsid.isNotEmpty()
                         manualHotspotPassphrase = pass
                         manualHotspotBand = band
                         manualHotspotChannelText = trimmedChannel

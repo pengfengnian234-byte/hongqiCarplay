@@ -178,6 +178,7 @@ fun HongqiSettingsScreen(
     manualHotspotChannelText: String,
     manualHotspotSecurity: ManualHotspotSecurity,
     manualHotspotError: String?,
+    manualHotspotConfigured: Boolean = manualHotspotSsid.isNotBlank(),
     onSaveManualHotspot: (ssid: String, pass: String, band: ManualHotspotBand, channelText: String, sec: ManualHotspotSecurity) -> Unit,
     autoConnectOnOpen: Boolean,
     onToggleAutoConnectOnOpen: (Boolean) -> Unit,
@@ -292,6 +293,7 @@ fun HongqiSettingsScreen(
                     manualHotspotChannelText = manualHotspotChannelText,
                     manualHotspotSecurity = manualHotspotSecurity,
                     manualHotspotError = manualHotspotError,
+                    manualHotspotConfigured = manualHotspotConfigured,
                     onOpenHotspotDialog = { showHotspotDialog = true },
                     onOpenHotspotSystemSettings = onOpenHotspotSystemSettings,
                     wirelessHotspotMode = wirelessHotspotMode,
@@ -1328,6 +1330,7 @@ private fun SimplifiedSettingsHome(
     manualHotspotChannelText: String,
     manualHotspotSecurity: ManualHotspotSecurity,
     manualHotspotError: String?,
+    manualHotspotConfigured: Boolean = manualHotspotSsid.isNotBlank(),
     onOpenHotspotDialog: () -> Unit,
     onOpenHotspotSystemSettings: () -> Unit,
     wirelessHotspotMode: WirelessHotspotMode,
@@ -1368,7 +1371,7 @@ private fun SimplifiedSettingsHome(
         runCatching { com.carup.car.wireless.AlfusTboxCredentialSource.isTboxPresent() }.getOrDefault(false)
     }
 
-    val needManualFill = manualHotspotSsid.isBlank() ||
+    val needManualFill = !manualHotspotConfigured || manualHotspotSsid.isBlank() ||
         (manualHotspotSecurity != ManualHotspotSecurity.OPEN && manualHotspotPassphrase.length !in 8..63)
     val showAutoApOption = isHs5SosCapable || autoApEnabled
     // 「无线热点」区块在界面上时预检托管热点——进页、车机热点建好、
@@ -1411,9 +1414,9 @@ private fun SimplifiedSettingsHome(
             "使用 TBOX 映射热点（自动读取车机配置，无需手填）"
         wirelessHotspotMode == WirelessHotspotMode.MANUAL ->
             when {
-                needManualFill -> "手动热点尚未填写完整"
+                needManualFill -> "手动热点尚未填写，请填写名称和密码"
                 autoApReady -> "热点已就绪 · $manualHotspotSsid"
-                else -> "热点尚未开启（已保存配置：$manualHotspotSsid）"
+                else -> "手动热点：$manualHotspotSsid（请确认系统热点已开启）"
             }
         wirelessHotspotMode == WirelessHotspotMode.WIFI_P2P ->
             "系统 Wi-Fi 直连自动建链（平板 / 通用设备推荐）"
@@ -1473,6 +1476,7 @@ private fun SimplifiedSettingsHome(
         autoApReady -> "已就绪"
         autoApEnabled && autoApStarting -> "正在打开"
         !isHs5SosCapable && wirelessHotspotMode == WirelessHotspotMode.MANUAL && needManualFill -> "去填写"
+        !isHs5SosCapable && wirelessHotspotMode == WirelessHotspotMode.MANUAL -> "手动 · $manualHotspotSsid"
         else -> "未开启"
     }
 

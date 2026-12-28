@@ -541,6 +541,13 @@ object AirPlayPersistence {
      * an explicitly saved value (even empty) is honoured as-is, so HotspotCredentialBootstrap's
      * device-unique identity (written before this load on the host) is never overridden.
      */
+    /** 是否已由用户（或车机初始化）实际保存过非空手动热点名称；首次安装未保存时返回 false。 */
+    fun hasSavedManualHotspotSsid(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.contains(KEY_MANUAL_HOTSPOT_SSID)) return false
+        return !prefs.getString(KEY_MANUAL_HOTSPOT_SSID, "").isNullOrBlank()
+    }
+
     fun loadManualHotspotSsid(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_MANUAL_HOTSPOT_SSID, DEFAULT_MANUAL_HOTSPOT_SSID)

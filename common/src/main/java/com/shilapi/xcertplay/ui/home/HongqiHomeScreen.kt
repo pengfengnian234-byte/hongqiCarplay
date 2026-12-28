@@ -147,6 +147,7 @@ fun HongqiHomeScreen(
     hotspotSsid: String,
     hotspotPassphrase: String,
     hotspotChannel: Int,
+    manualHotspotConfigured: Boolean = hotspotSsid.isNotBlank(),
     videoBadge: String,
     ultraSessionActive: Boolean,
     ultraNegotiatedRounds: Int,
@@ -318,7 +319,7 @@ fun HongqiHomeScreen(
         )
         !isWiredActive && !autoApEnabled &&
             wirelessHotspotMode == WirelessHotspotMode.MANUAL &&
-            hotspotSsid.isBlank() -> PrimaryPlan(
+            (!manualHotspotConfigured || hotspotSsid.isBlank()) -> PrimaryPlan(
             state = HomeVisualState.NEEDS_ACTION,
             headline = "填写一次车机热点",
             subtitle = "填好热点名称和密码，以后会自动使用。",
@@ -402,13 +403,15 @@ fun HongqiHomeScreen(
         autoApError = autoApError,
         autoApEnabled = autoApEnabled,
         wirelessHotspotMode = wirelessHotspotMode,
+        manualHotspotConfigured = manualHotspotConfigured,
         hotspotSsid = hotspotSsid,
     )
     val hotspotTone = when {
         autoApReady -> ManifestTone.OK
         autoApStarting -> ManifestTone.WARN
         !autoApError.isNullOrBlank() -> ManifestTone.ERROR
-        wirelessHotspotMode == WirelessHotspotMode.MANUAL && !autoApEnabled && hotspotSsid.isBlank() -> ManifestTone.WARN
+        wirelessHotspotMode == WirelessHotspotMode.MANUAL && !autoApEnabled && (!manualHotspotConfigured || hotspotSsid.isBlank()) -> ManifestTone.WARN
+        wirelessHotspotMode == WirelessHotspotMode.MANUAL && !autoApEnabled && manualHotspotConfigured -> ManifestTone.NEUTRAL
         else -> ManifestTone.OFF
     }
 
@@ -555,7 +558,10 @@ fun HongqiHomeScreen(
                 isSessionActive = isSessionActive,
                 reconnectExhausted = reconnectExhausted,
                 isWired = isWiredActive,
+                autoApEnabled = autoApEnabled,
                 autoApReady = autoApReady,
+                wirelessHotspotMode = wirelessHotspotMode,
+                manualHotspotConfigured = manualHotspotConfigured,
                 autoApError = autoApError,
                 lastAttemptFailure = lastAttemptFailure,
                 hotspotSsid = hotspotSsid,
@@ -583,6 +589,8 @@ fun HongqiHomeScreen(
                 autoApReady = autoApReady,
                 autoApStarting = autoApStarting,
                 autoApError = autoApError,
+                wirelessHotspotMode = wirelessHotspotMode,
+                manualHotspotConfigured = manualHotspotConfigured,
                 ssid = hotspotSsid,
                 passphrase = hotspotPassphrase,
                 channel = hotspotChannel,
@@ -616,7 +624,10 @@ fun HongqiHomeScreen(
             ConnectWizardDialog(
                 p = p,
                 btEnabled = btEnabled,
+                autoApEnabled = autoApEnabled,
                 autoApReady = autoApReady,
+                wirelessHotspotMode = wirelessHotspotMode,
+                manualHotspotConfigured = manualHotspotConfigured,
                 hotspotSsid = hotspotSsid,
                 bondedCount = bondedIphones.size,
                 isConnecting = isConnecting,
@@ -1479,6 +1490,8 @@ private fun HotspotInfoDialog(
     autoApReady: Boolean,
     autoApStarting: Boolean,
     autoApError: String?,
+    wirelessHotspotMode: WirelessHotspotMode,
+    manualHotspotConfigured: Boolean,
     ssid: String,
     passphrase: String,
     channel: Int,
@@ -1492,11 +1505,23 @@ private fun HotspotInfoDialog(
         title = { Text("车机热点", color = p.text, fontWeight = FontWeight.SemiBold, fontFamily = LavenderSans) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val showCredentials = shouldShowHotspotCredentials(autoApReady, ssid)
+                val isManualSaved = !autoApEnabled &&
+                    wirelessHotspotMode == WirelessHotspotMode.MANUAL &&
+                    manualHotspotConfigured &&
+                    ssid.isNotBlank()
+                val showCredentials = shouldShowHotspotCredentials(
+                    autoApReady = autoApReady,
+                    autoApEnabled = autoApEnabled,
+                    wirelessHotspotMode = wirelessHotspotMode,
+                    manualHotspotConfigured = manualHotspotConfigured,
+                    ssid = ssid,
+                )
                 val stateDesc = when {
                     autoApReady -> "热点已就绪"
                     autoApStarting -> "正在打开热点…"
                     !autoApError.isNullOrBlank() -> "热点尚未打开，可以点重试"
+                    isManualSaved -> "手动热点（请确认设备系统热点已开启）"
+                    !autoApEnabled && wirelessHotspotMode == WirelessHotspotMode.MANUAL -> "尚未填写手动热点"
                     else -> "热点尚未开启"
                 }
                 Text(
@@ -1564,7 +1589,8 @@ private fun HotspotInfoDialog(
                         autoApStarting -> "热点启动完成后，这里会自动显示名称、密码与扫码二维码。"
                         !autoApError.isNullOrBlank() -> "当前未检测到可用热点，可点击「重试」重新打开，或前往「连接设置」检查。"
                         autoApEnabled -> "车机热点尚未启动，开启后这里会显示热点名称、密码与扫码二维码。"
-                        else -> "当前未检测到已开启的热点，请先开启设备热点并在「连接设置」中确认配置。"
+                        wirelessHotspotMode == WirelessHotspotMode.MANUAL -> "首次使用请先开启设备系统热点，再前往「连接设置」填写热点名称和密码。"
+                        else -> "点击连接 CarPlay 后会自动建立热点，就绪后这里将显示热点信息。"
                     }
                     Column(
                         modifier = Modifier
@@ -1707,7 +1733,10 @@ private fun DiagnosticLogDialog(
     isSessionActive: Boolean,
     reconnectExhausted: Boolean,
     isWired: Boolean,
+    autoApEnabled: Boolean,
     autoApReady: Boolean,
+    wirelessHotspotMode: WirelessHotspotMode,
+    manualHotspotConfigured: Boolean,
     autoApError: String?,
     lastAttemptFailure: String?,
     hotspotSsid: String,
@@ -1797,7 +1826,14 @@ private fun DiagnosticLogDialog(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DiagnosticLinkButton(p, "三步连接指引", onOpenConnectWizard, Modifier.weight(1f))
-                    if (shouldShowHotspotCredentials(autoApReady, hotspotSsid)) {
+                    if (shouldShowHotspotCredentials(
+                            autoApReady = autoApReady,
+                            autoApEnabled = autoApEnabled,
+                            wirelessHotspotMode = wirelessHotspotMode,
+                            manualHotspotConfigured = manualHotspotConfigured,
+                            ssid = hotspotSsid,
+                        )
+                    ) {
                         DiagnosticLinkButton(p, "热点二维码", onOpenHotspotInfo, Modifier.weight(1f))
                     }
                 }
@@ -1893,7 +1929,10 @@ private fun DiagnosticLinkButton(
 private fun ConnectWizardDialog(
     p: CockpitPalette,
     btEnabled: Boolean,
+    autoApEnabled: Boolean,
     autoApReady: Boolean,
+    wirelessHotspotMode: WirelessHotspotMode,
+    manualHotspotConfigured: Boolean,
     hotspotSsid: String,
     bondedCount: Int,
     isConnecting: Boolean,
@@ -1906,10 +1945,13 @@ private fun ConnectWizardDialog(
     val step1Ok = btEnabled
     val step1Sub = if (step1Ok) "车机蓝牙已打开" else "车机蓝牙还没打开，点这里去打开"
     val step2Ok = autoApReady
-    val step2Sub = if (step2Ok) {
-        "热点已就绪${if (hotspotSsid.isNotBlank()) "（$hotspotSsid）" else ""}"
-    } else {
-        "车机热点尚未开启，点这里去开启或检查"
+    val step2Sub = when {
+        step2Ok -> "热点已就绪${if (hotspotSsid.isNotBlank()) "（$hotspotSsid）" else ""}"
+        !autoApEnabled && wirelessHotspotMode == WirelessHotspotMode.MANUAL && manualHotspotConfigured && hotspotSsid.isNotBlank() ->
+            "已填写手动热点（$hotspotSsid），请确认设备系统热点已开启"
+        !autoApEnabled && wirelessHotspotMode == WirelessHotspotMode.MANUAL ->
+            "请先开启设备系统热点，点这里填写名称和密码"
+        else -> "车机热点尚未开启，点这里去开启或检查"
     }
     val step3Ok = bondedCount > 0
     val step3Sub = if (step3Ok) {
@@ -2024,23 +2066,44 @@ private fun loadAssetImageBitmap(context: Context, assetPath: String): ImageBitm
     return decoded
 }
 
-/** 仅当热点已实际开启并就绪时才向用户展示名称、密码与扫码二维码，避免未开启或首次安装时制造已开启错觉。 */
-internal fun shouldShowHotspotCredentials(autoApReady: Boolean, ssid: String): Boolean =
-    autoApReady && ssid.isNotBlank()
+/**
+ * 是否向用户展示热点凭据与二维码：
+ * - 自启 AP / 连接器拉起的热点：仅当实际就绪（autoApReady == true）时展示，未开启前绝不制造已开启错觉；
+ * - 手动热点（Android 12+ 无法检测系统热点开关）：仅当用户自己填写保存过（manualHotspotConfigured == true）时展示，
+ *   首次安装未填写时绝不展示默认占位名称/密码/二维码。
+ */
+internal fun shouldShowHotspotCredentials(
+    autoApReady: Boolean,
+    autoApEnabled: Boolean,
+    wirelessHotspotMode: WirelessHotspotMode,
+    manualHotspotConfigured: Boolean,
+    ssid: String,
+): Boolean {
+    if (ssid.isBlank()) return false
+    if (autoApReady) return true
+    return !autoApEnabled &&
+        wirelessHotspotMode == WirelessHotspotMode.MANUAL &&
+        manualHotspotConfigured
+}
 
-/** 首页「无线热点」快捷卡片副标题：未就绪时不暴露未开启的热点名称。 */
+/** 首页「无线热点」快捷卡片副标题：区分可检测的自启热点与不可检测的手动热点。 */
 internal fun resolveHomeHotspotShortStatus(
     autoApReady: Boolean,
     autoApStarting: Boolean,
     autoApError: String?,
     autoApEnabled: Boolean,
     wirelessHotspotMode: WirelessHotspotMode,
+    manualHotspotConfigured: Boolean,
     hotspotSsid: String,
 ): String = when {
     autoApReady -> hotspotSsid.ifBlank { "已就绪" }
     autoApStarting -> "正在打开"
     !autoApError.isNullOrBlank() -> "未开启（打开失败）"
     autoApEnabled -> "未开启"
-    wirelessHotspotMode == WirelessHotspotMode.MANUAL && hotspotSsid.isBlank() -> "去填写热点"
+    wirelessHotspotMode == WirelessHotspotMode.MANUAL && manualHotspotConfigured && hotspotSsid.isNotBlank() ->
+        "手动 · $hotspotSsid"
+    wirelessHotspotMode == WirelessHotspotMode.MANUAL -> "去填写热点"
+    wirelessHotspotMode == WirelessHotspotMode.WIFI_P2P ||
+        wirelessHotspotMode == WirelessHotspotMode.LOCAL_ONLY_HOTSPOT -> "连接时自动开启"
     else -> "未开启"
 }
