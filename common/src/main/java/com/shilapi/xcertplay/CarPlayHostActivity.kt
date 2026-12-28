@@ -3805,11 +3805,20 @@ class CarPlayHostActivity : ComponentActivity() {
                         Hs5DevicePolicy.resolveClusterViewInsets(this),
                         sz,
                     )
-                    Log.i(TAG, "cluster /info declared=${sz[0]}x${sz[1]} physical=$hasPhysicalCluster override=${Hs5DevicePolicy.hasExplicitClusterSizeOverride(this)}")
+                    val clusterWidthMm = scaleClusterWidthPhysicalMm(
+                        mainWidthPhysicalMm = display.widthPhysicalMm ?: physical.widthMm,
+                        mainWidthPixels = size.width,
+                        clusterWidthPixels = sz[0],
+                    )
+                    Log.i(
+                        TAG,
+                        "cluster /info declared=${sz[0]}x${sz[1]} phys=${clusterWidthMm}mm " +
+                            "physical=$hasPhysicalCluster override=${Hs5DevicePolicy.hasExplicitClusterSizeOverride(this)}",
+                    )
                     AirPlayDisplayConfig(
                         widthPixels = sz[0],
                         heightPixels = sz[1],
-                        widthPhysicalMm = widthPhysicalMm,
+                        widthPhysicalMm = clusterWidthMm,
                         fps = clusterFps,
                         primaryInputDevice = 1,
                         viewArea = viewInsets?.let {
@@ -8441,6 +8450,25 @@ internal fun scaleInsetsToDeclared(insets: IntArray?, declared: IntArray): IntAr
         Math.round(insets[2] * sx),
         Math.round(insets[3] * sx),
     )
+}
+
+/**
+ * 对齐商家 CarPlayHostActivity.java:3675-3688：按「仪表声明像素宽 / 主屏像素宽」等比折算仪表物理宽度（mm），
+ * 使副屏保持与主屏一致的 DPI（如未刷 V14 1030×508 折算为 350×1030/1920≈188mm，保持 ~139 DPI @2x，
+ * 避免直接传主屏 350mm 落到 ~75 DPI @1x 导致导航地图缩小成大范围低清视角）；像素分辨率不变（仍 1:1 铺满）。
+ */
+internal fun scaleClusterWidthPhysicalMm(
+    mainWidthPhysicalMm: Int,
+    mainWidthPixels: Int,
+    clusterWidthPixels: Int,
+): Int {
+    val baseMm = mainWidthPhysicalMm.coerceAtLeast(1)
+    val scaled = if (mainWidthPixels > 0 && clusterWidthPixels > 0) {
+        Math.round(baseMm.toDouble() * clusterWidthPixels.toDouble() / mainWidthPixels.toDouble()).toInt()
+    } else {
+        baseMm
+    }
+    return scaled.coerceIn(1, 2000)
 }
 
 /**
