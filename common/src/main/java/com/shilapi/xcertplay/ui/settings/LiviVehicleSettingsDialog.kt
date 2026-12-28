@@ -71,11 +71,11 @@ internal fun LiviVehicleSettingsDialog(onDismiss: () -> Unit) {
         mutableStateOf(LiviVehicleDraft.of(LiviVehicleSettings.load(context)))
     }
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val bgCard = Color(if (dark) 0xFF1A1D24 else 0xFFFFFFFF)
-    val borderColor = Color(if (dark) 0xFF2B303B else 0xFFD9D6CD)
-    val textPrimary = Color(if (dark) 0xFFECEEF3 else 0xFF1C1E22)
-    val textSecondary = Color(if (dark) 0xFF9AA2B1 else 0xFF636975)
-    val accent = Color(if (dark) 0xFFE2455A else 0xFFA9152B)
+    val bgCard = Color(if (dark) 0xFF161920 else 0xFFFFFFFF)
+    val borderColor = Color(if (dark) 0xFF252A35 else 0xFFE5E7EC)
+    val textPrimary = Color(if (dark) 0xFFF3F5F8 else 0xFF111318)
+    val textSecondary = Color(if (dark) 0xFF9BA3B4 else 0xFF5D6472)
+    val accent = Color(if (dark) 0xFFE5394E else 0xFFC81E32)
     val dialogShape = RoundedCornerShape(20.dp)
     val cockpitScheme = MaterialTheme.colorScheme.copy(
         primary = accent,

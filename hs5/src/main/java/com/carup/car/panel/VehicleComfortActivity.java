@@ -2,6 +2,7 @@ package com.carup.car.panel;
 
 import android.app.Activity;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -12,6 +13,10 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.carup.car.cluster.Hs5VehicleReadOnlyClient;
 import com.carup.car.cluster.Hs5VehicleReadOnlyClient.ReadOnlySnapshot;
@@ -63,16 +68,26 @@ public final class VehicleComfortActivity extends Activity {
         client = new Hs5VehicleReadOnlyClient(this);
 
         boolean dark = HongqiHomePage.isDarkMode(this);
-        int bg = dark ? 0xFF0A0D14 : 0xFFF2F4F8;
-        int cardFill = dark ? 0xFF131926 : 0xFFFFFFFF;
-        int cardStroke = dark ? 0xFF232C40 : 0xFFE2E8F0;
-        int primary = dark ? 0xFFF8FAFC : 0xFF0F172A;
-        int secondary = dark ? 0xFF94A3B8 : 0xFF475569;
+        int bg = dark ? 0xFF0C0E12 : 0xFFF4F5F7;
+        int cardFill = dark ? 0xFF161920 : 0xFFFFFFFF;
+        int cardStroke = dark ? 0xFF252A35 : 0xFFE5E7EC;
+        int primary = dark ? 0xFFF3F5F8 : 0xFF111318;
+        int secondary = dark ? 0xFF9BA3B4 : 0xFF5D6472;
+
+        try {
+            if (Build.VERSION.SDK_INT >= 21 && getWindow() != null) {
+                getWindow().setStatusBarColor(bg);
+                getWindow().setNavigationBarColor(bg);
+                getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(bg));
+            }
+        } catch (Throwable ignored) {
+        }
+        applyImmersiveFullscreen();
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(bg);
-        root.setPadding(dp(24f), dp(16f), dp(24f), dp(16f));
+        root.setPadding(dp(28f), dp(18f), dp(28f), dp(24f));
 
         // Top Bar
         LinearLayout topBar = new LinearLayout(this);
@@ -125,6 +140,7 @@ public final class VehicleComfortActivity extends Activity {
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(0, 0, 0, dp(20f));
         sv.addView(content);
 
         LinearLayout row1 = new LinearLayout(this);
@@ -318,17 +334,47 @@ public final class VehicleComfortActivity extends Activity {
     private TextView makeActionBtn(String label, boolean dark, View.OnClickListener click) {
         TextView tv = new TextView(this);
         tv.setText(label);
-        tv.setTextColor(dark ? 0xFFE2E8F0 : 0xFF1E293B);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setBackground(HongqiHomePage.roundedCard(
-                dark ? 0xFF1E293B : 0xFFE2E8F0,
-                dark ? 0xFF334155 : 0xFFCBD5E1,
+        tv.setTextColor(dark ? 0xFFF3F5F8 : 0xFF111318);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tv.setGravity(Gravity.CENTER);
+        tv.setBackground(HongqiHomePage.pressableButton(
+                dark ? 0xFF161920 : 0xFFFFFFFF,
+                dark ? 0xFF1F242E : 0xFFECEEF2,
                 dp(12f),
-                Math.max(1, dp(0.8f))));
-        tv.setPadding(dp(14f), dp(8f), dp(14f), dp(8f));
-        tv.setOnClickListener(click);
+                dark ? 0xFF252A35 : 0xFFE5E7EC,
+                Math.max(1, dp(1f))));
+        tv.setPadding(dp(16f), dp(10f), dp(16f), dp(10f));
+        tv.setMinimumHeight(dp(44f));
+        tv.setClickable(true);
+        tv.setFocusable(true);
+        HongqiHomePage.setDebouncedClick(tv, click);
+        HongqiHomePage.attachPressBounce(tv);
         return tv;
+    }
+
+    private void applyImmersiveFullscreen() {
+        try {
+            android.view.Window w = getWindow();
+            if (w == null) return;
+            WindowCompat.setDecorFitsSystemWindows(w, false);
+            if (Build.VERSION.SDK_INT >= 29) {
+                w.setStatusBarContrastEnforced(false);
+                w.setNavigationBarContrastEnforced(false);
+            }
+            WindowInsetsControllerCompat c = new WindowInsetsControllerCompat(w, w.getDecorView());
+            c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            c.hide(WindowInsetsCompat.Type.systemBars());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyImmersiveFullscreen();
+        }
     }
 
     private int dp(float v) {

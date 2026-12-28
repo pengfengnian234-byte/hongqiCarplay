@@ -14,8 +14,8 @@ import android.widget.Switch;
  */
 public final class HongqiSubPageEnhancer {
 
-    private static final int HONGQI_RED = 0xFFC82A48;
-    private static final int HONGQI_RED_DARK = 0xFFE34663;
+    private static final int HONGQI_RED = 0xFFC81E32;
+    private static final int HONGQI_RED_DARK = 0xFFE5394E;
 
     private HongqiSubPageEnhancer() {
     }
@@ -26,22 +26,22 @@ public final class HongqiSubPageEnhancer {
         }
         try {
             int accent = dark ? HONGQI_RED_DARK : HONGQI_RED;
-            int trackW = HongqiHomePage.dp(ctx, 48f);
-            int trackH = HongqiHomePage.dp(ctx, 26f);
-            int inset = HongqiHomePage.dp(ctx, 2.5f);
+            int trackW = HongqiHomePage.dp(ctx, 54f);
+            int trackH = HongqiHomePage.dp(ctx, 30f);
+            int inset = HongqiHomePage.dp(ctx, 3f);
             int rTrack = trackH / 2;
             int stroke1 = Math.max(1, HongqiHomePage.dp(ctx, 1f));
 
             GradientDrawable trackOn = new GradientDrawable();
             trackOn.setShape(GradientDrawable.RECTANGLE);
             trackOn.setCornerRadius(rTrack);
-            trackOn.setColor(dark ? 0xFF8C253D : 0xFFE8A0B0);
+            trackOn.setColor(accent);
             trackOn.setSize(trackW, trackH);
 
             GradientDrawable trackOff = new GradientDrawable();
             trackOff.setShape(GradientDrawable.RECTANGLE);
             trackOff.setCornerRadius(rTrack);
-            trackOff.setColor(dark ? 0xFF3A4254 : 0xFFC5CDD9);
+            trackOff.setColor(dark ? 0xFF2C3240 : 0xFFD5D9E2);
             trackOff.setSize(trackW, trackH);
 
             StateListDrawable track = new StateListDrawable();
@@ -54,7 +54,7 @@ public final class HongqiSubPageEnhancer {
 
             GradientDrawable thumbOnCore = new GradientDrawable();
             thumbOnCore.setShape(GradientDrawable.OVAL);
-            thumbOnCore.setColor(accent);
+            thumbOnCore.setColor(0xFFFFFFFF);
             LayerDrawable thumbOn = new LayerDrawable(new Drawable[]{spacer, thumbOnCore});
             thumbOn.setLayerInset(1, inset, inset, inset, inset);
 
@@ -64,8 +64,8 @@ public final class HongqiSubPageEnhancer {
 
             GradientDrawable thumbOffCore = new GradientDrawable();
             thumbOffCore.setShape(GradientDrawable.OVAL);
-            thumbOffCore.setColor(dark ? 0xFFE4E8F0 : 0xFFFFFFFF);
-            thumbOffCore.setStroke(stroke1, dark ? 0xFF556075 : 0xFFB0B9C8);
+            thumbOffCore.setColor(dark ? 0xFFF3F5F8 : 0xFFFFFFFF);
+            thumbOffCore.setStroke(stroke1, dark ? 0xFF475063 : 0xFFC5CBD6);
             LayerDrawable thumbOff = new LayerDrawable(new Drawable[]{spacerOff, thumbOffCore});
             thumbOff.setLayerInset(1, inset, inset, inset, inset);
 

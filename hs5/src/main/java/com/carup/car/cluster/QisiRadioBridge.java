@@ -267,6 +267,7 @@ public final class QisiRadioBridge {
         appCtx = ctx.getApplicationContext();
         closed = false;
         ensureBound();
+        HqRadioBridge.get().start(ctx);
     }
 
     public void stop() {
@@ -281,12 +282,14 @@ public final class QisiRadioBridge {
             bound = false;
         }
         radioBinder = null;
+        HqRadioBridge.get().stop();
     }
 
     public Snapshot snapshot() {
         ensureBound();
         ensureInitializedIfConnected();
         boolean qisiReady;
+        boolean noQisiBinder = false;
         synchronized (lock) {
             qisiReady = available && listenerRegistered && radioBinder != null;
             if (qisiReady) {
@@ -297,7 +300,17 @@ public final class QisiRadioBridge {
             // 参照实现每次取状态都先走 l13.g()，收音机模块 binder 为空即写
             // radio.error.not_connected（l13.java:960-963）。
             if (radioBinder == null) {
-                setError(ERROR_NOT_CONNECTED);
+                noQisiBinder = true;
+            }
+        }
+        if (noQisiBinder) {
+            if (HqRadioBridge.get().isAvailable()) {
+                return HqRadioBridge.get().snapshot();
+            }
+            synchronized (lock) {
+                if (radioBinder == null) {
+                    setError(ERROR_NOT_CONNECTED);
+                }
             }
         }
         if (appCtx != null) {
@@ -374,6 +387,9 @@ public final class QisiRadioBridge {
     }
 
     public boolean play(int band, int khz) {
+        if (useHqFallback()) {
+            return HqRadioBridge.get().play(band, khz);
+        }
         return sendCommand("play", TX_PLAY, band, khz);
     }
 
@@ -382,6 +398,9 @@ public final class QisiRadioBridge {
      * 没有当前台 → radio.error.no_stations 并失败，不会去播列表里的第一个台。
      */
     public boolean playCurrent() {
+        if (useHqFallback()) {
+            return HqRadioBridge.get().playCurrent();
+        }
         Station cur = currentStation;
         if (cur == null) {
             setError(ERROR_NO_STATIONS);
@@ -391,6 +410,9 @@ public final class QisiRadioBridge {
     }
 
     public boolean tune(int band, int khz) {
+        if (useHqFallback()) {
+            return HqRadioBridge.get().tune(band, khz);
+        }
         return sendCommand("tune", TX_TUNE, band, khz);
     }
 
@@ -411,6 +433,9 @@ public final class QisiRadioBridge {
     }
 
     public boolean tuneByIdentifier(String identifier) {
+        if (useHqFallback()) {
+            return HqRadioBridge.get().tuneByIdentifier(identifier);
+        }
         if (identifier == null) return false;
         Station target;
         synchronized (lock) {
@@ -425,6 +450,9 @@ public final class QisiRadioBridge {
     }
 
     public boolean pause() {
+        if (useHqFallback()) {
+            return HqRadioBridge.get().pause();
+        }
         // 参照实现 gf.g() 的 pause 分支（gf.java:578-592）只看事务 2 的结果，
         // 不动播放态 j0；j0 只由回调 / 轮询改写。改前成功即置 playing=false，回调若报错（status 17/19/33/49/51）
         // 仍显示已暂停。
@@ -432,6 +460,9 @@ public final class QisiRadioBridge {
     }
 
     public boolean step(boolean next) {
+        if (useHqFallback()) {
+            return HqRadioBridge.get().step(next);
+        }
         IBinder b = ensureReadyForCommand();
         if (b == null) return false;
         Station target = null;
@@ -462,6 +493,11 @@ public final class QisiRadioBridge {
         }
         return target != null
                 && sendCommand(next ? "next" : "previous", TX_TUNE, target.band, target.khz);
+    }
+
+    private boolean useHqFallback() {
+        IBinder b = radioBinder;
+        return (b == null || !b.isBinderAlive()) && HqRadioBridge.get().isAvailable();
     }
 
     private IBinder ensureReadyForCommand() {

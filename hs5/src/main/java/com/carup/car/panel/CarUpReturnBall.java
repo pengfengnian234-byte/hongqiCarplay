@@ -23,9 +23,12 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import com.carup.car.hs5.Hs5SessionState;
 
 /**
  * 离开应用后显示的全局可拖动返回悬浮按钮：
@@ -51,6 +54,7 @@ public final class CarUpReturnBall {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static volatile View ball;
+    private static volatile View activeStatusDot;
     private static volatile Context appCtx;
     private static volatile boolean suppressed;
     private static volatile boolean appVisible;
@@ -577,17 +581,38 @@ public final class CarUpReturnBall {
         anim.start();
     }
 
+    /** CarPlay 会话连接态变化时刷新悬浮球上的在线状态微点。 */
+    public static void refreshSessionIndicator() {
+        final View dot = activeStatusDot;
+        if (dot == null) {
+            return;
+        }
+        final int vis = Hs5SessionState.isSessionActive() ? View.VISIBLE : View.GONE;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            dot.setVisibility(vis);
+        } else {
+            MAIN.post(() -> {
+                View cur = activeStatusDot;
+                if (cur != null) {
+                    cur.setVisibility(Hs5SessionState.isSessionActive() ? View.VISIBLE : View.GONE);
+                }
+            });
+        }
+    }
+
     private static final class PillViews {
         final LinearLayout root;
         final View grip;
         final View badge;
+        final View liveDot;
         final TextView label;
         final GradientDrawable bg;
 
-        PillViews(LinearLayout root, View grip, View badge, TextView label, GradientDrawable bg) {
+        PillViews(LinearLayout root, View grip, View badge, View liveDot, TextView label, GradientDrawable bg) {
             this.root = root;
             this.grip = grip;
             this.badge = badge;
+            this.liveDot = liveDot;
             this.label = label;
             this.bg = bg;
         }
@@ -595,6 +620,9 @@ public final class CarUpReturnBall {
 
     /** 切换完整胶囊态 vs 贴边半隐藏收起态的外观；收起态平滑降低不透明度避免干扰画面。 */
     private static void applyPillAppearance(PillViews v, float d, boolean tucked, boolean dockLeft, boolean animateAlpha) {
+        if (v.liveDot != null) {
+            v.liveDot.setVisibility(Hs5SessionState.isSessionActive() ? View.VISIBLE : View.GONE);
+        }
         float fullR = 99f * d;
         float tabR = 24f * d;
         LinearLayout.LayoutParams iconLp = (LinearLayout.LayoutParams) v.badge.getLayoutParams();
@@ -662,6 +690,9 @@ public final class CarUpReturnBall {
         } catch (Throwable ignored) {
         }
         int iconPx = Math.round(28f * d);
+        FrameLayout badgeContainer = new FrameLayout(app);
+        badgeContainer.setClipChildren(false);
+        badgeContainer.setClipToPadding(false);
         LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(iconPx, iconPx);
         iconLp.rightMargin = Math.round(8f * d);
         View badgeView;
@@ -678,7 +709,22 @@ public final class CarUpReturnBall {
             dot.setBackground(dotBg);
             badgeView = dot;
         }
-        pill.addView(badgeView, iconLp);
+        badgeContainer.addView(badgeView, new FrameLayout.LayoutParams(iconPx, iconPx));
+
+        // 后台 CarPlay 在线状态微点（仅会话活跃时显示，贴边收起态亦一眼可辨）
+        View liveDot = new View(app);
+        GradientDrawable liveBg = new GradientDrawable();
+        liveBg.setShape(GradientDrawable.OVAL);
+        liveBg.setColor(0xFF22C55E);
+        liveBg.setStroke(Math.max(1, Math.round(1.5f * d)), 0xFF161920);
+        liveDot.setBackground(liveBg);
+        int dotPx = Math.round(9f * d);
+        FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(dotPx, dotPx, Gravity.BOTTOM | Gravity.END);
+        liveDot.setVisibility(Hs5SessionState.isSessionActive() ? View.VISIBLE : View.GONE);
+        badgeContainer.addView(liveDot, dotLp);
+        activeStatusDot = liveDot;
+
+        pill.addView(badgeContainer, iconLp);
 
         TextView label = new TextView(app);
         label.setText("红旗车联");
@@ -687,7 +733,7 @@ public final class CarUpReturnBall {
         label.setTypeface(Typeface.DEFAULT_BOLD);
         label.setSingleLine(true);
         pill.addView(label);
-        return new PillViews(pill, grip, badgeView, label, bg);
+        return new PillViews(pill, grip, badgeContainer, liveDot, label, bg);
     }
 
     /** 2×3 微点阵拖动把手，直观提示悬浮按钮可拖动。 */
@@ -744,6 +790,7 @@ public final class CarUpReturnBall {
         cancelAnimationsAndTimers();
         View v = ball;
         ball = null;
+        activeStatusDot = null;
         Context ctx = appCtx;
         if (v == null || ctx == null) {
             return;

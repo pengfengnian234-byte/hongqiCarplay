@@ -215,16 +215,14 @@ public final class HongqiHomePage {
     }
 
     static Drawable primaryRedButton(float radiusPx) {
-        GradientDrawable normal = new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0xFFD93252, 0xFFBC1F3E, 0xFFA81935});
+        GradientDrawable normal = new GradientDrawable();
         normal.setShape(GradientDrawable.RECTANGLE);
+        normal.setColor(0xFFC81E32);
         normal.setCornerRadius(radiusPx);
 
-        GradientDrawable pressed = new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0xFFB2203C, 0xFF961730});
+        GradientDrawable pressed = new GradientDrawable();
         pressed.setShape(GradientDrawable.RECTANGLE);
+        pressed.setColor(0xFFA81628);
         pressed.setCornerRadius(radiusPx);
 
         StateListDrawable sld = new StateListDrawable();

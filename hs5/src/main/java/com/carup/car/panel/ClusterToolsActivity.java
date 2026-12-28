@@ -130,30 +130,31 @@ public final class ClusterToolsActivity extends Activity {
         boolean compact = heightDp < 490f;
         boolean ultraCompact = heightDp < 400f;
 
-        int bgPage = dark ? 0xFF0E1014 : 0xFFECEDEF;
-        int pillFill = dark ? 0xFF1A1E29 : 0xFFFFFFFF;
-        int pillPressed = dark ? 0xFF262C3B : 0xFFF0F2F6;
-        int pillStroke = dark ? 0xFF282F40 : 0xFFE9ECF2;
-        int chipFill = dark ? 0xFF212735 : 0xFFF3F5F9;
-        int chipStroke = dark ? 0xFF2D3547 : 0xFFE6EAF0;
-        int textPrimary = dark ? 0xFFF3F5F9 : 0xFF17191E;
-        int textSecondary = dark ? 0xFF8C94A3 : 0xFF6B7280;
-        int dividerColor = dark ? 0xFF252B3A : 0xFFECEEF4;
-        int accent = dark ? 0xFFE34663 : 0xFFC82A48;
+        int bgPage = dark ? 0xFF0C0E12 : 0xFFF4F5F7;
+        int pillFill = dark ? 0xFF161920 : 0xFFFFFFFF;
+        int pillPressed = dark ? 0xFF1F242E : 0xFFECEEF2;
+        int pillStroke = dark ? 0xFF252A35 : 0xFFE5E7EC;
+        int chipFill = dark ? 0xFF1F242E : 0xFFECEEF2;
+        int chipStroke = dark ? 0xFF2B3240 : 0xFFE2E5EC;
+        int textPrimary = dark ? 0xFFF3F5F8 : 0xFF111318;
+        int textSecondary = dark ? 0xFF9BA3B4 : 0xFF5D6472;
+        int dividerColor = dark ? 0xFF252A35 : 0xFFE5E7EC;
+        int accent = dark ? 0xFFE5394E : 0xFFC81E32;
 
         try {
             if (Build.VERSION.SDK_INT >= 21 && getWindow() != null) {
                 getWindow().setStatusBarColor(bgPage);
                 getWindow().setNavigationBarColor(bgPage);
+                getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(bgPage));
             }
         } catch (Throwable ignored) {
         }
         applyImmersiveFullscreen();
 
-        int outerH = dp(widthDp > 900f ? 24f : 14f);
-        int outerV = dp(ultraCompact ? 6f : (compact ? 10f : 14f));
+        int outerH = dp(widthDp > 900f ? 28f : 16f);
+        int outerV = dp(ultraCompact ? 8f : (compact ? 12f : 16f));
         int gap = dp(ultraCompact ? 8f : (compact ? 10f : 14f));
-        int stroke1 = Math.max(1, dp(0.75f));
+        int stroke1 = Math.max(1, dp(0.85f));
         int cardPadH = dp(ultraCompact ? 14f : (compact ? 18f : 22f));
         int cardPadV = dp(ultraCompact ? 12f : (compact ? 15f : 18f));
 
@@ -161,11 +162,8 @@ public final class ClusterToolsActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setClipChildren(false);
         page.setClipToPadding(false);
-        GradientDrawable pageGrad = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                dark ? new int[]{0xFF090B10, 0xFF111520} : new int[]{0xFFEDEFF4, 0xFFE3E6EE});
-        page.setBackground(pageGrad);
-        page.setPadding(outerH, outerV, outerH, outerV + dp(ultraCompact ? 4f : 8f));
+        page.setBackgroundColor(bgPage);
+        page.setPadding(outerH, outerV, outerH, outerV + dp(ultraCompact ? 8f : 14f));
 
         // ==================== 1. 无框悬浮座舱顶栏 ====================
         LinearLayout topBar = new LinearLayout(this);
@@ -799,16 +797,16 @@ public final class ClusterToolsActivity extends Activity {
         float heightDp = MerchantScreenAdapter.logicalHeightDp(dm);
         boolean compact = heightDp < 480f;
 
-        final int bgPage = dark ? 0xFF111317 : 0xFFF0EFEA;
-        final int surface = dark ? 0xFF1A1D24 : 0xFFFFFFFF;
-        final int surfaceSoft = dark ? 0xFF20242C : 0xFFE7E5DE;
-        final int hairline = dark ? 0xFF2B303B : 0xFFD9D6CD;
-        final int textPrimary = dark ? 0xFFECEEF3 : 0xFF1C1E22;
-        final int textSecondary = dark ? 0xFF9AA2B1 : 0xFF636975;
-        final int textMuted = dark ? 0xFF727A89 : 0xFF8A8E97;
-        final int accent = dark ? 0xFFE2455A : 0xFFA9152B;
-        final int ok = dark ? 0xFF49C093 : 0xFF1E7658;
-        final int warn = dark ? 0xFFE29D45 : 0xFFA66412;
+        final int bgPage = dark ? 0xFF0C0E12 : 0xFFF4F5F7;
+        final int surface = dark ? 0xFF161920 : 0xFFFFFFFF;
+        final int surfaceSoft = dark ? 0xFF1F242E : 0xFFECEEF2;
+        final int hairline = dark ? 0xFF252A35 : 0xFFE5E7EC;
+        final int textPrimary = dark ? 0xFFF3F5F8 : 0xFF111318;
+        final int textSecondary = dark ? 0xFF9BA3B4 : 0xFF5D6472;
+        final int textMuted = dark ? 0xFF697284 : 0xFF8890A0;
+        final int accent = dark ? 0xFFE5394E : 0xFFC81E32;
+        final int ok = dark ? 0xFF34D399 : 0xFF15803D;
+        final int warn = dark ? 0xFFFBBF24 : 0xFFB45309;
         final int stroke1 = Math.max(1, dp(1f));
 
         try {
@@ -821,14 +819,14 @@ public final class ClusterToolsActivity extends Activity {
         }
         applyImmersiveFullscreen();
 
-        int outerH = dp(widthDp > 900f ? 28f : 16f);
-        int outerV = dp(compact ? 8f : 14f);
+        int outerH = dp(widthDp > 900f ? 32f : 18f);
+        int outerV = dp(compact ? 10f : 16f);
         int gap = dp(compact ? 10f : 14f);
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(bgPage);
-        page.setPadding(outerH, outerV, outerH, outerV);
+        page.setPadding(outerH, outerV, outerH, outerV + dp(compact ? 10f : 16f));
 
         // ---- 顶栏 ----
         LinearLayout topBar = new LinearLayout(this);
@@ -841,14 +839,14 @@ public final class ClusterToolsActivity extends Activity {
         backBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         backBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         backBtn.setGravity(Gravity.CENTER);
-        backBtn.setPadding(dp(14f), 0, dp(14f), 0);
-        backBtn.setBackground(HongqiHomePage.pressableButton(surface, surfaceSoft, dp(11f), hairline, stroke1));
+        backBtn.setPadding(dp(16f), 0, dp(16f), 0);
+        backBtn.setBackground(HongqiHomePage.pressableButton(surface, surfaceSoft, dp(12f), hairline, stroke1));
         backBtn.setClickable(true);
         backBtn.setFocusable(true);
         HongqiHomePage.setDebouncedClick(backBtn, v -> finish());
         HongqiHomePage.attachPressBounce(backBtn);
         topBar.addView(backBtn, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(40f)));
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(44f)));
 
         View vLine = new View(this);
         vLine.setBackgroundColor(hairline);
@@ -905,26 +903,28 @@ public final class ClusterToolsActivity extends Activity {
         page.addView(topBar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48f)));
 
-        // ---- 四页导航（01 全屏 / 02 高清 / 03 360 / 04 实验）----
+        // ---- 三项座舱导航（全屏仪表 / 中控高清 / 转向 360）+ 底部常驻「实验功能」直达卡 ----
+        final int safePage = Math.max(0, Math.min(pageIndex, 2));
+        simpleCockpitPage = safePage;
         LinearLayout tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
         tabBar.setGravity(Gravity.CENTER_VERTICAL);
-        String[] tabTitles = new String[]{"01  全屏", "02  高清", "03  360", "04  实验"};
+        tabBar.setBackground(HongqiHomePage.roundedCard(surfaceSoft, hairline, dp(16f), stroke1));
+        int segPad = dp(4f);
+        tabBar.setPadding(segPad, segPad, segPad, segPad);
+        String[] tabTitles = new String[]{"全屏仪表", "中控高清", "转向 360"};
         for (int i = 0; i < tabTitles.length; i++) {
             final int idx = i;
-            boolean active = i == pageIndex;
+            boolean active = i == safePage;
             TextView tab = new TextView(this);
             tab.setText(tabTitles[i]);
             tab.setTextColor(active ? 0xFFFFFFFF : textSecondary);
-            tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 15f : 17f);
+            tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 15f : 16f);
             tab.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             tab.setGravity(Gravity.CENTER);
-            tab.setBackground(HongqiHomePage.pressableButton(
-                    active ? accent : surface,
-                    active ? accent : surfaceSoft,
-                    dp(14f),
-                    active ? accent : hairline,
-                    stroke1));
+            tab.setBackground(active
+                    ? HongqiHomePage.roundedCard(accent, accent, dp(12f), 0)
+                    : HongqiHomePage.pressableButton(0x00000000, surface, dp(12f), 0, 0));
             tab.setClickable(true);
             tab.setFocusable(true);
             HongqiHomePage.setDebouncedClick(tab, v -> {
@@ -935,24 +935,24 @@ public final class ClusterToolsActivity extends Activity {
             });
             HongqiHomePage.attachPressBounce(tab);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, dp(compact ? 44f : 48f), 1f);
+                    0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
             if (i > 0) {
-                lp.leftMargin = dp(8f);
+                lp.leftMargin = dp(4f);
             }
             tabBar.addView(tab, lp);
         }
         LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(compact ? 44f : 48f));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(compact ? 48f : 52f));
         tabLp.topMargin = dp(compact ? 8f : 12f);
         page.addView(tabBar, tabLp);
 
         // ---- 内容卡片 ----
         LinearLayout contentCard = makeSimpleSectionCard(surface, hairline, stroke1,
-                pageTitle(pageIndex), pageSubtitle(pageIndex), textPrimary, textSecondary, compact);
+                pageTitle(safePage), pageSubtitle(safePage), textPrimary, textSecondary, compact);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
 
-        if (pageIndex == 0) {
+        if (safePage == 0) {
             final boolean sosReady = fwInfo.isHs5SosCapable;
             String desc = fwInfo.is3092Family
                     ? "当前为 HS5 " + fwInfo.versionLabel + "：原厂已是 1920×720 全屏，支持调整 12 / 30 FPS 推流上限。"
@@ -971,7 +971,7 @@ public final class ClusterToolsActivity extends Activity {
             body.addView(makeSimpleHintText(
                     "进入后按顺序操作：先检测仪表内网连接，再一键全屏 V14 或切换 12 / 30 FPS；操作时保持驻车 P 挡。",
                     textMuted, compact));
-        } else if (pageIndex == 1) {
+        } else if (safePage == 1) {
             final String cur = HdDisplaySwitcher.current(this);
             body.addView(makeSimpleHintText(
                     "当前显示：" + (cur.contains("1920") ? "1920×720 高清" : "原厂默认")
@@ -991,7 +991,7 @@ public final class ClusterToolsActivity extends Activity {
                         }));
             }
             body.addView(makeSimpleHintText("应用高清会重启显示服务；恢复原尺寸会同步关闭自动高清。", textMuted, compact));
-        } else if (pageIndex == 2) {
+        } else {
             final boolean vehicleSvcReady = fwInfo.hasHqVehicle && fwInfo.hasHvCtrl;
             if (!vehicleSvcReady) {
                 body.addView(makeSimpleHintText(
@@ -1035,17 +1035,6 @@ public final class ClusterToolsActivity extends Activity {
                             append(on ? "✓ 已开启低速 360 备选" : "已关闭低速 360 备选");
                         }));
             }
-        } else {
-            // 热点的开关、名称与密码统一在主设置界面管理；这里只留工程实验入口。
-            body.addView(makeSimpleHintText(
-                    "Wi-Fi 与热点统一在主设置界面管理；这一页只保留工程实验入口。",
-                    textSecondary, compact));
-            body.addView(makeSimpleNavRow("实验功能", "自动切地图 / 只读中心 / 按键监控",
-                    makeSimpleValueText("进入", textSecondary),
-                    textPrimary, textMuted, textSecondary, compact, v -> enterFullToolbox()));
-            body.addView(makeSimpleHintText(
-                    "实验项退出 App 后自动复位（本次实验会话有效）。",
-                    textMuted, compact));
         }
 
         attachSimpleCardBody(contentCard, body, true);
@@ -1053,6 +1042,20 @@ public final class ClusterToolsActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         cardLp.topMargin = gap;
         page.addView(contentCard, cardLp);
+
+        // ---- 底部常驻「实验功能」直达卡片（原 04 实验页收口，避免空页且随时一触直达）----
+        LinearLayout labCard = new LinearLayout(this);
+        labCard.setOrientation(LinearLayout.VERTICAL);
+        labCard.setBackground(HongqiHomePage.roundedCard(surface, hairline, dp(18f), stroke1));
+        labCard.setPadding(dp(compact ? 14f : 18f), dp(compact ? 6f : 8f),
+                dp(compact ? 14f : 18f), dp(compact ? 6f : 8f));
+        labCard.addView(makeSimpleNavRow("实验功能", "自动切地图 / 只读中心 / 按键监控",
+                makeSimpleValueText("进入", textSecondary),
+                textPrimary, textMuted, textSecondary, compact, v -> enterFullToolbox()));
+        LinearLayout.LayoutParams labLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        labLp.topMargin = dp(compact ? 8f : 12f);
+        page.addView(labCard, labLp);
 
         setContentView(page);
         append("仪表与座舱已就绪。");
@@ -1108,11 +1111,11 @@ public final class ClusterToolsActivity extends Activity {
     private static String pageTitle(int pageIndex) {
         switch (pageIndex) {
             case 0:
-                return "全屏";
+                return "全屏仪表";
             case 1:
-                return "高清";
+                return "中控高清";
             case 2:
-                return "360";
+                return "转向 360";
             default:
                 return "实验功能";
         }

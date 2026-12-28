@@ -51,7 +51,7 @@ internal fun HongqiHeaderIconButton(
     description: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 36.dp,
+    size: Dp = 44.dp,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val bg = Color(if (darkMode) 0xFF161920 else 0xFFFFFFFF)

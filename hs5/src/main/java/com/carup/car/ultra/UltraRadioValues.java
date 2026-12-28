@@ -44,7 +44,9 @@ public final class UltraRadioValues {
         if (snap == null) {
             return m;
         }
-        m.put("source", QisiRadioBridge.SOURCE_QISI);
+        String src = (snap.source != null && !snap.source.isEmpty())
+                ? snap.source : QisiRadioBridge.SOURCE_QISI;
+        m.put("source", src);
         m.put("moduleCount", Integer.valueOf(snap.moduleCount));
         m.put("available", Boolean.valueOf(snap.available));
         List<Object> stations = new ArrayList<>();

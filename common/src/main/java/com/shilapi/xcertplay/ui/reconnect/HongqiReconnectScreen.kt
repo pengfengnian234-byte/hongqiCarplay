@@ -30,10 +30,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.shilapi.xcertplay.ui.theme.LavenderSans
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -100,11 +103,15 @@ fun HongqiReconnectScreen(
     onOpenWifiSettings: () -> Unit,
     onBackHome: () -> Unit,
     onRetryNow: () -> Unit = {},
+    bondedIphones: List<Pair<String, String>> = emptyList(),
+    preferredBtMac: String = "",
+    onSelectPreferredIphone: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     var retryFeedbackTick by remember { mutableIntStateOf(0) }
     var retryJustTriggered by remember { mutableStateOf(false) }
+    var showPhonePicker by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000L)
@@ -272,6 +279,32 @@ fun HongqiReconnectScreen(
                     fontFamily = LavenderSans,
                 )
             }
+            if (bondedIphones.size >= 2 && onSelectPreferredIphone != null) {
+                ReconnectPill(
+                    onClick = { showPhonePicker = true },
+                ) {
+                    Text(
+                        text = "切换手机",
+                        color = HomeText,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = LavenderSans,
+                    )
+                }
+            }
+        }
+
+        if (showPhonePicker && onSelectPreferredIphone != null) {
+            ReconnectPhonePickerDialog(
+                bondedIphones = bondedIphones,
+                preferredBtMac = preferredBtMac,
+                onSelect = { mac ->
+                    showPhonePicker = false
+                    retryFeedbackTick++
+                    onSelectPreferredIphone(mac)
+                },
+                onDismiss = { showPhonePicker = false },
+            )
         }
 
         Text(
@@ -339,6 +372,7 @@ private fun ReconnectPill(
     )
     Row(
         modifier = Modifier
+            .height(44.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(RoundedCornerShape(50))
             .background(if (emphasized) Color(0x1FFFFFFF) else Color(0x14FFFFFF))
@@ -353,10 +387,103 @@ private fun ReconnectPill(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(start = 12.dp, top = 8.dp, end = 14.dp, bottom = 8.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
     )
+}
+
+@Composable
+private fun ReconnectPhonePickerDialog(
+    bondedIphones: List<Pair<String, String>>,
+    preferredBtMac: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val shape = RoundedCornerShape(20.dp)
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 420.dp)
+                .border(1.dp, Color(0xFF28334D), shape),
+            shape = shape,
+            color = Color(0xFF121828),
+            tonalElevation = 0.dp,
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "切换重连手机",
+                    color = TitleFg,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = LavenderSans,
+                )
+                Text(
+                    text = "选择要优先连接的 iPhone，选定后立即发起重连",
+                    color = SubtitleFg,
+                    fontSize = 13.sp,
+                    fontFamily = LavenderSans,
+                )
+                Spacer(Modifier.height(2.dp))
+                bondedIphones.forEach { (name, mac) ->
+                    val selected = preferredBtMac.equals(mac, ignoreCase = true)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (selected) Color(0x2AE5394E) else Color(0xFF1A2236))
+                            .border(
+                                1.dp,
+                                if (selected) Color(0xFFE5394E) else Color(0xFF2A3550),
+                                RoundedCornerShape(14.dp),
+                            )
+                            .clickable(role = Role.Button) { onSelect(mac) }
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = name.ifBlank { mac },
+                            color = TitleFg,
+                            fontSize = 15.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            fontFamily = LavenderSans,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (selected) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "当前优先",
+                                color = Color(0xFFFF7A8C),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = LavenderSans,
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    ReconnectPill(onClick = onDismiss) {
+                        Text(
+                            text = "取消",
+                            color = HomeText,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = LavenderSans,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** 徽标动画层：光环呼吸、星尘绕行、彩虹描边方框（内弧 + 播放三角），与旧版 ReconnectCanvasView 逐项对应。 */

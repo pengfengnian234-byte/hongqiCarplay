@@ -170,6 +170,10 @@ fun HongqiHomeScreen(
     // 有线 VPN 授权失败时错误卡上的「打开 VPN 设置」。
     onOpenVpnSettings: () -> Unit = {},
     onConnectNow: () -> Unit = onPrimaryCtaClick,
+    missingMicrophonePermission: Boolean = false,
+    missingOverlayPermission: Boolean = false,
+    onRequestMicrophonePermission: () -> Unit = {},
+    onRequestOverlayPermission: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val p = remember(darkMode) { CockpitPalette(darkMode) }
@@ -434,6 +438,16 @@ fun HongqiHomeScreen(
                         onOpenDisclaimer = { showDisclaimer = true },
                         onOpenSettings = onOpenSettings,
                     )
+                    if (!isSessionActive && (missingMicrophonePermission || missingOverlayPermission)) {
+                        Spacer(Modifier.height(10.dp))
+                        PermissionGapBar(
+                            p = p,
+                            missingMic = missingMicrophonePermission,
+                            missingOverlay = missingOverlayPermission,
+                            onGrantMic = onRequestMicrophonePermission,
+                            onGrantOverlay = onRequestOverlayPermission,
+                        )
+                    }
                     Spacer(Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -489,6 +503,15 @@ fun HongqiHomeScreen(
                         onOpenDisclaimer = { showDisclaimer = true },
                         onOpenSettings = onOpenSettings,
                     )
+                    if (!isSessionActive && (missingMicrophonePermission || missingOverlayPermission)) {
+                        PermissionGapBar(
+                            p = p,
+                            missingMic = missingMicrophonePermission,
+                            missingOverlay = missingOverlayPermission,
+                            onGrantMic = onRequestMicrophonePermission,
+                            onGrantOverlay = onRequestOverlayPermission,
+                        )
+                    }
                     RightVehicleStage(
                         p = p,
                         carBmp = carBmp,
@@ -742,6 +765,69 @@ private data class LiveBadgeStyle(
 )
 
 @Composable
+private fun PermissionGapBar(
+    p: CockpitPalette,
+    missingMic: Boolean,
+    missingOverlay: Boolean,
+    onGrantMic: () -> Unit,
+    onGrantOverlay: () -> Unit,
+) {
+    val label = when {
+        missingMic && missingOverlay -> "还差麦克风与悬浮窗权限，开启后车机出声且支持后台悬浮返回"
+        missingMic -> "未开启麦克风权限，连接后声音可能留在手机且无法唤醒 Siri"
+        else -> "未开启悬浮窗权限，切换其他应用后无法显示返回悬浮球"
+    }
+    val actionLabel = if (missingMic) "开启麦克风" else "开启悬浮窗"
+    val onClick = if (missingMic) onGrantMic else onGrantOverlay
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.warnSoft)
+            .border(1.dp, p.warn.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+            .padding(start = 14.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(p.warn),
+        )
+        Text(
+            text = label,
+            color = p.text,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium,
+            fontFamily = LavenderSans,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .height(34.dp)
+                .clip(RoundedCornerShape(50))
+                .background(p.warn)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = actionLabel,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = LavenderSans,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
 private fun LiveStateBadge(
     p: CockpitPalette,
     state: HomeVisualState,
@@ -893,7 +979,7 @@ private fun LeftHeroStage(
             val phonePressed by phoneSource.collectIsPressedAsState()
             Row(
                 modifier = Modifier
-                    .height(40.dp)
+                    .height(44.dp)
                     .weight(1f, fill = false)
                     .clip(RoundedCornerShape(50))
                     .background(if (phonePressed) p.accentSoft else p.surface)
@@ -904,7 +990,7 @@ private fun LeftHeroStage(
                         role = Role.Button,
                         onClick = onPhoneClick,
                     )
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -931,7 +1017,7 @@ private fun LeftHeroStage(
                 val modePressed by modeSource.collectIsPressedAsState()
                 Box(
                     modifier = Modifier
-                        .height(40.dp)
+                        .height(44.dp)
                         .clip(RoundedCornerShape(50))
                         .background(if (modePressed) p.accentSoft else p.surfaceSoft)
                         .clickable(
@@ -940,13 +1026,13 @@ private fun LeftHeroStage(
                             role = Role.Button,
                             onClick = onModeClick,
                         )
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = modeShortLabel,
                         color = if (modePressed) p.accent else p.sub,
-                        fontSize = 13.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
                         fontFamily = LavenderSans,
                         maxLines = 1,
@@ -958,10 +1044,10 @@ private fun LeftHeroStage(
 
             Box(
                 modifier = Modifier
-                    .height(40.dp)
+                    .height(44.dp)
                     .clip(RoundedCornerShape(50))
                     .clickable(role = Role.Button, onClick = onOpenDiagnostics)
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

@@ -362,6 +362,7 @@ class CarPlayHostActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             awaitingMicrophonePermission = false
             microphoneAvailable = granted
+            homeMicPermissionGranted = granted
             val startGainTest = granted && microphoneGainTestAfterPermission && menuOpen
             microphoneGainTestAfterPermission = false
             if (granted) {
@@ -644,6 +645,8 @@ class CarPlayHostActivity : ComponentActivity() {
     private var locationReportingEnabled by mutableStateOf(false)
     private var locationPermissionAvailable = false
     private var microphoneAvailable = false
+    private var homeMicPermissionGranted by mutableStateOf(true)
+    private var homeOverlayPermissionGranted by mutableStateOf(true)
     private var microphonePermissionResolved = false
     private var awaitingMicrophonePermission = false
     private var allowConnectWithoutMicrophoneThisSession = false
@@ -1149,6 +1152,7 @@ class CarPlayHostActivity : ComponentActivity() {
             Hs5SessionState.setConnecting(false)
             Hs5SessionState.setSessionStored(false)
             Hs5SessionState.setSessionActive(false)
+            runCatching { com.carup.car.panel.CarUpReturnBall.refreshSessionIndicator() }
             Hs5SessionState.setWiredActive(false)
             runCatching { UltraEapBridge.onConnectionStop() }
             runCatching { UltraClusterWindow.hide() }
@@ -1340,6 +1344,8 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         val reusedBackgroundSession = adoptBackgroundSession()
         microphoneAvailable = hasMicrophonePermission()
+        homeMicPermissionGranted = microphoneAvailable
+        homeOverlayPermissionGranted = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)
         microphonePermissionResolved = microphoneAvailable
         wirelessPermissionsReady = !wirelessEnabled || hasRequiredWirelessPermissions()
         if (!wirelessEnabled && !vpnReady) {
@@ -2019,6 +2025,8 @@ class CarPlayHostActivity : ComponentActivity() {
         CarPlayBackgroundSession.snapshot()?.sink?.setAudioFocusEnabled(audioFocusEnabled)
         val previousMic = microphoneAvailable
         val micGranted = hasMicrophonePermission()
+        homeMicPermissionGranted = micGranted
+        homeOverlayPermissionGranted = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)
         if (micGranted) {
             microphoneAvailable = true
             microphonePermissionResolved = true
@@ -2770,6 +2778,7 @@ class CarPlayHostActivity : ComponentActivity() {
         runCatching { QisiHudBridge.start(ctx) }
         runCatching { QisiClimateBridge.start(ctx) }
         runCatching { HqClimateBridge.start(ctx) }
+        runCatching { com.carup.car.cluster.HqRadioBridge.get().start(ctx) }
         runCatching { QisiSystemBridge.start(ctx) }
         runCatching { QisiCapabilityBridge.start(ctx) }
         runCatching { QisiConfigBridge.start(ctx) }
@@ -2784,6 +2793,7 @@ class CarPlayHostActivity : ComponentActivity() {
         runCatching { QisiHudBridge.stop() }
         runCatching { QisiClimateBridge.stop() }
         runCatching { HqClimateBridge.stop() }
+        runCatching { com.carup.car.cluster.HqRadioBridge.get().stop() }
         runCatching { QisiThemeBridge.stop() }
         runCatching { QisiSystemBridge.stop() }
         runCatching { QisiCapabilityBridge.stop() }
@@ -4097,6 +4107,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     reconnectExhausted = false
                     Hs5SessionState.setConnecting(false)
                     Hs5SessionState.setSessionActive(true)
+                    runCatching { com.carup.car.panel.CarUpReturnBall.refreshSessionIndicator() }
                     runCatching { FawHudCallBridge.onSessionReset() }
                     runCatching { UltraEapBridge.onConnectionStart(applicationContext) }
                     hs5UltraSessionActive = UltraClusterGate.isSessionUltra()
@@ -4946,6 +4957,7 @@ class CarPlayHostActivity : ComponentActivity() {
         Hs5SessionState.setConnecting(false)
         Hs5SessionState.setSessionStored(false)
         Hs5SessionState.setSessionActive(false)
+        runCatching { com.carup.car.panel.CarUpReturnBall.refreshSessionIndicator() }
         Hs5SessionState.setWiredActive(false)
         runCatching { FawHudCallBridge.onSessionReset() }
         runCatching { com.carup.car.wireless.AudioProfileSuppressor.resetSessionState() }
@@ -6217,6 +6229,13 @@ class CarPlayHostActivity : ComponentActivity() {
                             openSettingsMenu()
                             hongqiSettingsTab = HongqiSettingsTab.CONNECTION
                         },
+                        missingMicrophonePermission = !homeMicPermissionGranted,
+                        missingOverlayPermission = !homeOverlayPermissionGranted,
+                        onRequestMicrophonePermission = ::requestMicrophonePermissionForConnect,
+                        onRequestOverlayPermission = {
+                            overlayPermissionRequested = true
+                            openOverlayPermissionSettings()
+                        },
                         // Read in the draw phase only: the fade redraws frames without recomposing.
                         modifier = Modifier.graphicsLayer { alpha = if (menuOpen) 0f else homeAlpha.value },
                     )
@@ -6263,8 +6282,11 @@ class CarPlayHostActivity : ComponentActivity() {
                 enter = fadeIn(tween(220)),
                 exit = fadeOut(tween(220)),
             ) {
+                val reconnectPhoneName = bondedIphones.firstOrNull { (_, mac) ->
+                    hs5PreferredBtMac.isNotEmpty() && mac.equals(hs5PreferredBtMac, ignoreCase = true)
+                }?.first ?: bondedIphones.firstOrNull()?.first ?: detectedUsbIphoneName ?: "iPhone"
                 HongqiReconnectScreen(
-                    phoneName = bondedIphones.firstOrNull()?.first ?: detectedUsbIphoneName ?: "iPhone",
+                    phoneName = reconnectPhoneName,
                     statusText = connectionStatus,
                     hintText = lastAttemptFailure ?: if (wirelessEnabled) {
                         "请保持手机蓝牙与 CarPlay 热点畅通，正在自动重连…"
@@ -6284,6 +6306,21 @@ class CarPlayHostActivity : ComponentActivity() {
                         reconnectAttemptCount = 0
                         if (ensureConnectPermissionsReady(fromUserClick = true)) {
                             if (controller == null) maybeStartCarPlay() else restartCarPlay("Manual quick retry")
+                        }
+                    },
+                    bondedIphones = bondedIphones,
+                    preferredBtMac = hs5PreferredBtMac,
+                    onSelectPreferredIphone = { mac ->
+                        hs5PreferredBtMac = mac
+                        Hs5DevicePolicy.savePreferredBtMac(this@CarPlayHostActivity, mac)
+                        CarPlayController.clearWirelessHandshakeCooldown()
+                        refreshDeviceInventory()
+                        reconnectExhausted = false
+                        userLeftReconnectToHome = false
+                        reconnectAttempts = 0
+                        reconnectAttemptCount = 0
+                        if (ensureConnectPermissionsReady(fromUserClick = true)) {
+                            if (controller == null) maybeStartCarPlay() else restartCarPlay("Reconnect switched preferred phone")
                         }
                     },
                 )
