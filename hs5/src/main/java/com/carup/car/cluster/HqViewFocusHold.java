@@ -1,0 +1,185 @@
+package com.carup.car.cluster;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.util.Log;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * CarPlay 会话期间占住原车「ACTIVE」视图焦点，让方向盘语音键只唤醒 Siri、不唤醒原车语音助手。
+ *
+ * 依据（本车固件反编译，不是推测）：
+ * <ul>
+ *   <li>原厂 HQSystemService 的 HardKeyManager.handleHardKeyOrder：231 键按下时
+ *       {@code context.sendBroadcast(VOICE_KEY_DOWN_ACTION)} —— 普通广播，接收方无法截断。</li>
+ *   <li>原车语音助手 com.qinggan.ivoka 的 WakeUpDisCheck.viewDisWakeup()：
+ *       {@code CarAppFocusManager.getAllActiveViews()} 里只要含
+ *       {"9","11","15","16","17","18","19"} 之一，KeyEventBroadCastReceice 就
+ *       {@code if (!canWakeup()) return;}（"power IGNOFF and view off, ingore"）。
+ *       "11" = HQCarConstants.VIEW_FOCUS_TYPE_ACTIVE。</li>
+ *   <li>IVehicleRemoteClienter（本车 HQVehicleService，与 UltraVehicleClient 同一 binder）：
+ *       事务 15 = requestViewFocus(String)，16 = abandonViewFocus(String)，17 = getAllActiveViews()。</li>
+ * </ul>
+ * 商家 22hs5play 只做了"收到语音键广播 → requestSiri(2)+(3)"（n8 / i4），没有这一步——
+ * 按商家原样做，原车助手会和 Siri 一起被唤醒。
+ *
+ * 全部反射/裸 binder 事务兜底，失败只打日志，不影响 CarPlay 主流程。
+ */
+public final class HqViewFocusHold {
+
+    private static final String TAG = "CARUP-VIEW-FOCUS";
+
+    static final String SERVICE_PACKAGE = "com.faw.hqzl3.hqvehicleservice";
+    static final String SERVICE_CLASS = "com.faw.hqzl3.hqvehicleservice.HQVehicleService";
+    static final String DESCRIPTOR = "com.faw.hqzl3.hqvehicleproxy.IVehicleRemoteClienter";
+    static final int TX_REQUEST_VIEW_FOCUS = 15;
+    static final int TX_ABANDON_VIEW_FOCUS = 16;
+    static final int TX_GET_ALL_ACTIVE_VIEWS = 17;
+    /** HQCarConstants.VIEW_FOCUS_TYPE_ACTIVE */
+    static final String VIEW_FOCUS_TYPE_ACTIVE = "11";
+
+    private static final long BIND_LATCH_MS = 3000L;
+
+    private HqViewFocusHold() {
+    }
+
+    /** 开关（hs5_ultra_v2/oem_voice_key_guard，默认开）：关掉即回到商家原样——原车助手和 Siri 一起唤醒。 */
+    static boolean isEnabled(Context ctx) {
+        if (ctx == null) {
+            return true;
+        }
+        try {
+            return ctx.getApplicationContext()
+                    .getSharedPreferences("hs5_ultra_v2", Context.MODE_PRIVATE)
+                    .getBoolean("oem_voice_key_guard", true);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    /** CarPlay 会话开始：请求 ACTIVE 视图焦点（异步，失败只打日志）。 */
+    public static void acquire(final Context ctx) {
+        if (ctx != null && !isEnabled(ctx)) {
+            Log.i(TAG, "oem_voice_key_guard is off; OEM assistant will also wake on the voice key");
+            return;
+        }
+        apply(ctx, true);
+    }
+
+    /** CarPlay 会话结束：释放 ACTIVE 视图焦点（异步，失败只打日志）。 */
+    public static void release(final Context ctx) {
+        apply(ctx, false);
+    }
+
+    static void apply(final Context ctx, final boolean request) {
+        final Context app = ctx == null ? null : ctx.getApplicationContext();
+        if (app == null) {
+            return;
+        }
+        Thread t = new Thread(() -> transact(app, request), "xcertplay-view-focus");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** 绑定 → 事务 → 回读当前焦点列表 → 解绑。@return 事务是否被服务端接受。 */
+    static boolean transact(Context app, boolean request) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final IBinder[] box = new IBinder[1];
+        ServiceConnection connection = new ServiceConnection() {
+            @Override
+            public void onServiceConnected(ComponentName name, IBinder service) {
+                box[0] = service;
+                latch.countDown();
+            }
+
+            @Override
+            public void onServiceDisconnected(ComponentName name) {
+                latch.countDown();
+            }
+        };
+        boolean bound = false;
+        try {
+            Intent intent = new Intent();
+            intent.setComponent(new ComponentName(SERVICE_PACKAGE, SERVICE_CLASS));
+            bound = app.bindService(intent, connection, Context.BIND_AUTO_CREATE);
+            if (!bound) {
+                Log.i(TAG, "HQVehicleService bind returned false; OEM voice-key guard inactive");
+                return false;
+            }
+            if (!latch.await(BIND_LATCH_MS, TimeUnit.MILLISECONDS) || box[0] == null) {
+                Log.i(TAG, "HQVehicleService bind timed out; OEM voice-key guard inactive");
+                return false;
+            }
+            IBinder binder = box[0];
+            Parcel data = Parcel.obtain();
+            Parcel reply = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(DESCRIPTOR);
+                data.writeString(VIEW_FOCUS_TYPE_ACTIVE);
+                boolean delivered = binder.transact(
+                        request ? TX_REQUEST_VIEW_FOCUS : TX_ABANDON_VIEW_FOCUS, data, reply, 0);
+                if (!delivered) {
+                    Log.w(TAG, "transact not delivered (request=" + request + ")");
+                    return false;
+                }
+                reply.readException();
+                int result = reply.readInt();
+                Log.i(TAG, (request ? "requestViewFocus" : "abandonViewFocus")
+                        + "(" + VIEW_FOCUS_TYPE_ACTIVE + ") result=" + result
+                        + " activeViews=" + readActiveViews(binder));
+                return true;
+            } finally {
+                data.recycle();
+                reply.recycle();
+            }
+        } catch (Throwable failure) {
+            Log.w(TAG, "view focus transact failed (request=" + request + "): "
+                    + failure.getClass().getSimpleName());
+            return false;
+        } finally {
+            if (bound) {
+                try {
+                    app.unbindService(connection);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    static String readActiveViews(IBinder binder) {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(DESCRIPTOR);
+            if (!binder.transact(TX_GET_ALL_ACTIVE_VIEWS, data, reply, 0)) {
+                return "?";
+            }
+            reply.readException();
+            List<String> views = reply.createStringArrayList();
+            List<String> compact = new ArrayList<>();
+            if (views != null) {
+                for (String view : views) {
+                    if (view != null) {
+                        // 只保留类型尾名（VIEW_FOCUS_TYPE_xxx -> xxx），日志短一些
+                        int slash = view.lastIndexOf('_');
+                        compact.add(slash >= 0 && slash + 1 < view.length() ? view.substring(slash + 1) : view);
+                    }
+                }
+            }
+            return compact.toString();
+        } catch (Throwable failure) {
+            return "?";
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+}

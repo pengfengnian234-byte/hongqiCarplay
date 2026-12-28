@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.Xcertplay" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <!--
+        参照实现 styles.xml 的 Theme.Xcertplay（全局深色 + 禁用系统起始窗口预览）。
+        v2 的基类主题保持浅色：宿主页的 Theme.Xcertplay.CarPlay 继承它，开屏要系统起始窗口先出底色。
+        这一份只给 MainActivity / ImageCropActivity 用（见清单）。
+    -->
+    <style name="Theme.Xcertplay.Dark" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorBackground">#161618</item>
+        <item name="android:windowBackground">#161618</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="Theme.Xcertplay.CarPlay" parent="Theme.Xcertplay">
+        <!-- 开屏底色：与 HongqiSplashOverlay 背景渐变一致，窗口首帧即为开屏底色，不再先黑约 1s。 -->
+        <item name="android:windowBackground">@drawable/splash_window_background</item>
+        <item name="android:windowFullscreen">true</item>
+        <!-- Edge-to-edge: the host pads its video by the bars; Compose UI uses safeDrawing. -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

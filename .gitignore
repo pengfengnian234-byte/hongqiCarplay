@@ -1,0 +1,46 @@
+# Android Studio and local IDE state
+.idea/
+*.iml
+.vscode/
+
+# Gradle and local tooling
+.gradle/
+.kotlin/
+build/
+*/build/
+local.properties
+
+# Native build output
+.cxx/
+.externalNativeBuild/
+captures/
+
+# Build artifacts, logs, and local keys
+dist/
+*.apk
+*.aab
+*.err
+*.cmd
+*.log
+*.jks
+*.keystore
+
+# Tests and helper scripts (excluded from public repo)
+**/src/test/
+**/src/androidTest/
+*.py
+__pycache__/
+
+# Local working notes & backups
+agent_docs/
+research/
+.claude/
+work/
+tools/
+.backup*/
+mobile/release/
+mobile/debug/
+
+# OS files
+.DS_Store
+Thumbs.db

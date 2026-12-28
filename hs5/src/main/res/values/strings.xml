@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="carup_autostart_a11y_desc">红旗 HS5 开机恢复辅助：在车机后台启动受限时辅助恢复 360 转向联动与高清显示配置。</string>
+    <string name="usb_auto_confirm_desc">CarPlay 连接建立时自动点击 iPhone 的 USB 权限授权弹窗。</string>
+</resources>

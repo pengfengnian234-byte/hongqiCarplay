@@ -1,0 +1,15 @@
+[Unit]
+Description=Wayland_DISPLAY
+After=gauge.service
+After=vmdisplay.service
+Requires=vmdisplay.service
+After=weston.service
+
+[Service]
+Type=simple
+Environment="XDG_RUNTIME_DIR=/run/wayland" "QT_WAYLAND_DISABLE_WINDOWDECORATION=1"
+ExecStart=/usr/libexec/vmdisplay-wayland 1 vmdisplay-wayland --i 0 -W 1030 -H 509 -l 12
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

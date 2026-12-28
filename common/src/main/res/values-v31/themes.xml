@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ 系统 SplashScreen：在窗口背景之前先显示 windowSplashScreenBackground（默认取 windowBackground）。
+  这里显式钉成开屏底色，并把系统图标设为透明，避免 MIUI 在我们自己的开屏 overlay 之前先闪一下带图标的系统启动页。
+  App 自绘的 HongqiSplashOverlay 仍负责完整动画。
+-->
+<resources>
+    <style name="Theme.Xcertplay.CarPlay" parent="Theme.Xcertplay">
+        <item name="android:windowBackground">@drawable/splash_window_background</item>
+        <item name="android:windowSplashScreenBackground">#03050B</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

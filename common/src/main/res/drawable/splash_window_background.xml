@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  开屏窗口底色：与 HongqiSplashOverlay.SplashBackdropView 完全一致的三段纵向渐变。
+  作用：Activity 窗口一出现（系统首帧）就是开屏的曜石底色，而不是纯黑，
+  消除「开屏动画不是一开始就显示、先黑约 1s」的观感（窗口出现 → overlay 首帧之间的冷启动耗时
+  不再表现为黑屏）。暗角由 SplashBackdropView 在 overlay 层绘制，这里只铺底色渐变。
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:startColor="#03050B"
+                android:centerColor="#0C1120"
+                android:endColor="#07070F"
+                android:type="linear" />
+        </shape>
+    </item>
+</layer-list>
