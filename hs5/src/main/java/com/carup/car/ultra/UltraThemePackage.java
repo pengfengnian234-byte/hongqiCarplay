@@ -42,6 +42,10 @@ public final class UltraThemePackage {
     private static final int BUNDLED_VERSION = 985;
     private static final String BUNDLED_ASSET = "44C9FA31EC";
     public static final String BUNDLED_IDENTITY = "44C9FA31EC:985:19.0";
+    /** 全幅地图仪表布局（MapsMedia，frame=[[0,0],[1920,720]]），避免未刷 V14 原厂双表盘中间再嵌套一套空白双表盘。 */
+    public static final String FULL_MAP_LAYOUT_ID = "DB7C6944-5DFF-58DF-94E9-91006781FA93";
+    private static final String KEY_USER_SELECTED_LAYOUT = "user_selected_layout";
+    private static final String KEY_FULL_MAP_MIGRATED = "default_full_map_migrated_v1";
     private static final int MAX_FILE_BYTES = 2 * 1024 * 1024;
     /** 参照实现 r7.t（r7.java:995）/ r7.r（:1281）：已选主题 identity 的读写位置。 */
     public static final String AIRPLAY_PREFS = "xcertplay_airplay";
@@ -264,7 +268,7 @@ public final class UltraThemePackage {
                 throw new IllegalStateException("Bundled theme selections disagree");
             }
             SharedPreferences sp = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            Selection sel = select(theme, null, null);
+            Selection sel = select(theme, preferredDefaultLayoutId(theme), null);
             String centerLayout = "";
             String centerPalette = "";
             if (!theme.centerLayouts.isEmpty()) {
@@ -395,10 +399,33 @@ public final class UltraThemePackage {
         }
     }
 
+    /** 优先默认使用全幅地图（MapsMedia），主题不含该款式时回退 null（交给 select 取首个款式）。 */
+    static String preferredDefaultLayoutId(Theme theme) {
+        if (theme != null && theme.layoutById(FULL_MAP_LAYOUT_ID) != null) {
+            return FULL_MAP_LAYOUT_ID;
+        }
+        return null;
+    }
+
     public static Selection currentSelection(Context ctx, Theme theme) {
         if (ctx == null || theme == null) return null;
         SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        return select(theme, sp.getString("layout", null), sp.getString("palette", null));
+        String savedLayout = sp.getString("layout", null);
+        String savedPalette = sp.getString("palette", null);
+        if (!sp.getBoolean(KEY_USER_SELECTED_LAYOUT, false)
+                && !sp.getBoolean(KEY_FULL_MAP_MIGRATED, false)
+                && theme.layoutById(FULL_MAP_LAYOUT_ID) != null) {
+            Selection migrated = select(theme, FULL_MAP_LAYOUT_ID, savedPalette);
+            if (migrated != null) {
+                sp.edit()
+                        .putString("layout", migrated.layoutId)
+                        .putString("palette", migrated.paletteId)
+                        .putBoolean(KEY_FULL_MAP_MIGRATED, true)
+                        .apply();
+                return migrated;
+            }
+        }
+        return select(theme, savedLayout, savedPalette);
     }
 
     /** 切换仪表布局/调色板并持久化（参照实现 p74.k：layoutId 必须存在）。 */
@@ -409,7 +436,12 @@ public final class UltraThemePackage {
         SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String curPalette = paletteId != null ? paletteId : sp.getString("palette", null);
         Selection sel = select(theme, layoutId, curPalette);
-        sp.edit().putString("layout", sel.layoutId).putString("palette", sel.paletteId).apply();
+        sp.edit()
+                .putString("layout", sel.layoutId)
+                .putString("palette", sel.paletteId)
+                .putBoolean(KEY_USER_SELECTED_LAYOUT, true)
+                .putBoolean(KEY_FULL_MAP_MIGRATED, true)
+                .apply();
         return true;
     }
 

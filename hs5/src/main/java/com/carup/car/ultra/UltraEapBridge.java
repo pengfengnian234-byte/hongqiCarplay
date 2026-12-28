@@ -1328,7 +1328,7 @@ public final class UltraEapBridge {
         } catch (Throwable ignored) {
         }
         UltraThemePackage.Selection sel = UltraThemePackage.currentSelection(appContext(), loadedTheme);
-        String layoutId = sel != null && sel.layoutId != null ? sel.layoutId : "6C45CC47-EC01-527A-B40D-1316AA9C936F";
+        String layoutId = sel != null && sel.layoutId != null ? sel.layoutId : UltraThemePackage.FULL_MAP_LAYOUT_ID;
         String paletteId = sel != null && sel.paletteId != null ? sel.paletteId : "";
         Map<String, Object> activeComponents = new LinkedHashMap<>();
         UltraThemePackage.Layout chosenLayout = loadedTheme != null ? loadedTheme.layoutById(layoutId) : null;
