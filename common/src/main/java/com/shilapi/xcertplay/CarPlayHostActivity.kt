@@ -1620,6 +1620,15 @@ class CarPlayHostActivity : ComponentActivity() {
             hs5ClusterThemeLabel = runCatching { readClusterThemeLabel() }.getOrDefault("")
         }
         hs5BtAutoToggle = Hs5DevicePolicy.isBtAutoToggleEnabled(this)
+        if (!hs5BtAutoToggle) {
+            runCatching {
+                com.carup.car.wireless.CarBtAudioRoleGuard.restorePriorities(
+                    applicationContext,
+                    "startup-bt-auto-toggle-off",
+                    false,
+                )
+            }
+        }
         hs5AppearanceMode = Hs5DevicePolicy.readAppearanceMode(this)
         hs5AutoNightMode = getSharedPreferences(Hs5DevicePolicy.PREFS_DIPLAY, MODE_PRIVATE)
             .getBoolean(HongqiHomePage.KEY_AUTO_NIGHT, false)
@@ -4065,7 +4074,11 @@ class CarPlayHostActivity : ComponentActivity() {
                     onScreenStreamStateChanged(controllerGeneration, type, active)
                 },
                 onAudioRendererExhausted = { type, _ ->
-                    activeAirPlaySession?.abort("audio renderer exhausted type=$type")
+                    if (AndroidMediaSink.shouldAbortSessionOnAudioExhausted(type)) {
+                        activeAirPlaySession?.abort("audio renderer exhausted type=$type")
+                    } else {
+                        appendLog("audio stream type=$type exhausted; keeping CarPlay session alive")
+                    }
                 },
             ).also { outputs?.bind(it) }
         } catch (error: Exception) { outputs?.close(); throw error }
@@ -5333,6 +5346,13 @@ class CarPlayHostActivity : ComponentActivity() {
                 persistMenuSettings()
                 VehicleProfileRepository(this).save(VehicleProfileRepository.Selection(vehicleProfileJson, vehicleProfileSource))
             }
+        }
+        runCatching {
+            com.carup.car.wireless.CarBtAudioRoleGuard.restorePriorities(
+                applicationContext,
+                "exit-application",
+                true,
+            )
         }
         finishAndRemoveTask()
         shutdown(terminateProcess = true, reason = "settings exit application")
@@ -6614,6 +6634,15 @@ class CarPlayHostActivity : ComponentActivity() {
                 onToggleBtAutoToggle = { enabled ->
                     hs5BtAutoToggle = enabled
                     Hs5DevicePolicy.setBtAutoToggleEnabled(this@CarPlayHostActivity, enabled)
+                    if (!enabled) {
+                        runCatching {
+                            com.carup.car.wireless.CarBtAudioRoleGuard.restorePriorities(
+                                applicationContext,
+                                "bt-auto-toggle-off",
+                                false,
+                            )
+                        }
+                    }
                 },
                 onOpenClusterTools = {
                     runCatching {

@@ -452,7 +452,13 @@ class AndroidMediaSink(
                 reacquireMediaFocus("navigation/voice idle type=$type")
             },
             onRendererExhausted = { err ->
-                terminatedAudioStreams.add(type)
+                if (shouldAbortSessionOnAudioExhausted(type)) {
+                    terminatedAudioStreams.add(type)
+                } else {
+                    // 通话/Siri/导航等瞬态音频流(100/101)偶发 AudioTrack 抖动时仅清理当前实例，
+                    // 允许下一次通话/语音包重新创建渲染器，不拉黑流也不踢断整条 CarPlay 会话。
+                    audioRenderers.remove(type)
+                }
                 onAudioRendererExhausted?.invoke(type, err)
             },
         ).also {
@@ -463,11 +469,22 @@ class AndroidMediaSink(
     companion object {
         private const val STREAM_TYPE_MAIN_SCREEN = 110
         private const val STREAM_TYPE_ALT_SCREEN = 111
+        private const val STREAM_TYPE_VOICE_AUDIO = 100
+        private const val STREAM_TYPE_ALT_AUDIO = 101
         /** 参照实现 kf.java:120-123：视频配置上限 256KB。 */
         private const val MAX_VIDEO_CONFIG_BYTES = 262144
         /** 参照实现 kf.java:722：单帧上限 4MB。 */
         private const val MAX_VIDEO_FRAME_BYTES = 4194304
         private const val TAG = "xcertplay-usb"
+
+        /**
+         * 单路音频渲染器耗尽重试预算时，是否应中止整条 CarPlay 会话：
+         * - `type=100`（电话/微信视频/Siri/提示音）与 `type=101`（导航播报）为瞬态辅助音频流，
+         *   在来电/通话切换车机音频通道瞬间出现短暂 HAL 抖动时，绝不应踢断主屏投屏与仪表导航；
+         * - 仅主媒体流（如 `type=102`）彻底不可恢复时才上报会话中止。
+         */
+        fun shouldAbortSessionOnAudioExhausted(streamType: Int): Boolean =
+            streamType != STREAM_TYPE_VOICE_AUDIO && streamType != STREAM_TYPE_ALT_AUDIO
 
         private fun isAndroidMainThread(): Boolean =
             runCatching { Looper.getMainLooper()?.thread === Thread.currentThread() }.getOrDefault(false)
@@ -1234,7 +1251,17 @@ private class AudioRenderer(
     private var rebuffering = false
     private var rebufferStartNs = 0L
     private var trackRecoverAttempts = 0
-    private val recoveryBudget = AudioRecoveryBudget()
+    private val recoveryBudget = if (stream == 100) {
+        // 通话 / 微信视频 / Siri 切换车机音频通道时偶发 HAL 短暂阻塞，给 6 次退避重试空间（约 6 秒窗口）
+        AudioRecoveryBudget(
+            windowMs = AudioRecoveryBudget.DEFAULT_WINDOW_MS,
+            maxRecoveries = 6,
+            baseBackoffMs = 150L,
+            maxBackoffMs = AudioRecoveryBudget.DEFAULT_MAX_BACKOFF_MS,
+        )
+    } else {
+        AudioRecoveryBudget()
+    }
     private var droppedPacketsLogged = false
     private var firstAacPayloadLogged = false
     private var firstOpusShortPacketLogged = false

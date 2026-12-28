@@ -2621,7 +2621,19 @@ class CarPlayController(
             }
             if (adapter.isEnabled) {
                 val bonded = selectWirelessBluetoothDevicesOrNull(adapter)
-                if (!bonded.isNullOrEmpty()) return adapter to bonded
+                if (!bonded.isNullOrEmpty()) {
+                    // 连接 RFCOMM 之前即提前对首选 CarPlay iPhone 屏蔽 HFP-client(16)/A2DP-sink(11) 优先级，
+                    // 防止「用户正打着电话上车连接 CarPlay」时原车蓝牙先抢连 HFP 弹出 com.faw.btphone。
+                    val primaryMac = bonded.firstOrNull()?.address
+                    if (!primaryMac.isNullOrBlank()) {
+                        com.carup.car.wireless.CarBtAudioRoleGuard.suppressPeerPriority(
+                            appContext,
+                            primaryMac,
+                            "pre-connect",
+                        )
+                    }
+                    return adapter to bonded
+                }
             }
             if (!loggedWait) {
                 loggedWait = true

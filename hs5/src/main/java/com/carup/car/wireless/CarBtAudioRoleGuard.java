@@ -7,13 +7,19 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 
+import com.carup.car.hs5.Hs5DevicePolicy;
+
 import java.lang.reflect.Method;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledFuture;
@@ -56,11 +62,16 @@ public final class CarBtAudioRoleGuard {
 
     static final int PROFILE_A2DP_SINK = 11;
     static final int PROFILE_HEADSET_CLIENT = 16;
+    static final int PRIORITY_OFF = 0;
+    static final int PRIORITY_ON = 100;
     private static final String CLASS_A2DP_SINK = "android.bluetooth.BluetoothA2dpSink";
     private static final String CLASS_HEADSET_CLIENT = "android.bluetooth.BluetoothHeadsetClient";
+    private static final String PREFS_NAME = "xcertplay_airplay";
+    static final String KEY_SUPPRESSED_MACS = "bt_priority_suppressed_macs_v1";
 
     /** 商家 hz.t / hz.x 读、断 profile 各等 3 秒（hz.java:2085、2169），这里同值。 */
     private static final long PROXY_LATCH_MS = 3000L;
+    private static final long RESTORE_BLOCKING_TIMEOUT_MS = 1200L;
 
     /** 轮询用单线程定时器（守护线程）。 */
     private static final ScheduledThreadPoolExecutor POLLER = new ScheduledThreadPoolExecutor(1, r -> {
@@ -69,10 +80,10 @@ public final class CarBtAudioRoleGuard {
         return t;
     });
 
-    /** 轮询节流：定时器固定 300ms 一拍；前 20 秒（会话建立窗口）每拍都查，之后每 7 拍（≈2 秒）查一次。 */
+    /** 轮询节流：定时器固定 300ms 一拍；前 20 秒（会话建立窗口）每拍都查，之后每 4 拍（≈1.2 秒）查一次。 */
     private static final long POLL_TICK_MS = 300L;
     private static final long POLL_FAST_WINDOW_MS = 20000L;
-    private static final int POLL_SLOW_EVERY = 7;
+    private static final int POLL_SLOW_EVERY = 4;
 
     private static final Object LOCK = new Object();
     private static BroadcastReceiver receiver;
@@ -185,6 +196,62 @@ public final class CarBtAudioRoleGuard {
     }
 
     /**
+     * 连接前即把对端 iPhone 在本车蓝牙栈的 HFP-client(16) / A2DP-sink(11) 优先级设为 PRIORITY_OFF(0)，
+     * 并断开已有连接。已通过红旗 HS5 原厂 Bluetooth.apk smali 核验：
+     * HeadsetClientService / A2dpSinkService 的 setPriority 仅需 BLUETOOTH_ADMIN，
+     * 且 connect() 与 StateMachine.okToConnect() 均校验 getPriority()==0 直接拒连。
+     * 这样即使用户“打着电话上车连接 CarPlay”，HFP 也不会在握手瞬间连上并弹出 com.faw.btphone。
+     */
+    public static void suppressPeerPriority(Context ctx, final String peerMac, final String reason) {
+        if (ctx == null) {
+            return;
+        }
+        final Context app = ctx.getApplicationContext();
+        final String want = normalize(peerMac);
+        if (want.isEmpty() || !Hs5DevicePolicy.isBtAutoToggleEnabled(app)) {
+            return;
+        }
+        recordSuppressedMac(app, want);
+        Thread t = new Thread(() -> sweep(app, want, reason, true), "xcertplay-bt-priority-suppress");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
+     * 仅在用户主动「退出应用」或手动关闭「防抢占/自动关蓝牙」开关时，
+     * 将此前置为 PRIORITY_OFF(0) 的手机恢复为 PRIORITY_ON(100)，还原原车蓝牙电话与音乐功能。
+     */
+    public static void restorePriorities(Context ctx, final String reason, boolean blocking) {
+        if (ctx == null) {
+            return;
+        }
+        final Context app = ctx.getApplicationContext();
+        final Set<String> macs = peekSuppressedMacs(app);
+        if (macs.isEmpty()) {
+            return;
+        }
+        Runnable task = () -> {
+            if (restorePriorityList(app, macs, reason)) {
+                clearSuppressedMacs(app);
+            }
+        };
+        if (!blocking) {
+            Thread t = new Thread(task, "xcertplay-bt-priority-restore");
+            t.setDaemon(true);
+            t.start();
+            return;
+        }
+        Thread t = new Thread(task, "xcertplay-bt-priority-restore");
+        t.setDaemon(true);
+        t.start();
+        try {
+            t.join(RESTORE_BLOCKING_TIMEOUT_MS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
      * 商家 ny case 1 那一步的本车版本：对对端手机在 A2DP sink / HFP client 两个角色上
      * （含正在连接）请求 disconnect。异步执行，不阻塞调用线程。
      *
@@ -200,13 +267,21 @@ public final class CarBtAudioRoleGuard {
             Log.i(TAG, "car-role release skipped (" + reason + "): peer mac unavailable");
             return;
         }
+        final boolean suppressPriority = Hs5DevicePolicy.isBtAutoToggleEnabled(app);
+        if (suppressPriority) {
+            recordSuppressedMac(app, want);
+        }
         // 异步执行：一次扫描最多两个代理各等 3 秒，不能卡住无线建链线程（begin 在它上面被调用）。
-        Thread t = new Thread(() -> sweep(app, want, reason), "xcertplay-bt-car-role-sweep");
+        Thread t = new Thread(() -> sweep(app, want, reason, suppressPriority), "xcertplay-bt-car-role-sweep");
         t.setDaemon(true);
         t.start();
     }
 
     private static void sweep(Context app, String want, String reason) {
+        sweep(app, want, reason, Hs5DevicePolicy.isBtAutoToggleEnabled(app));
+    }
+
+    private static void sweep(Context app, String want, String reason, boolean suppressPriority) {
         BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
         if (adapter == null) {
             return;
@@ -221,7 +296,7 @@ public final class CarBtAudioRoleGuard {
             return; // 蓝牙已关：没有蓝牙音频可清，轮询时不刷日志
         }
         for (int profile : new int[]{PROFILE_A2DP_SINK, PROFILE_HEADSET_CLIENT}) {
-            sweepRole(adapter, app, profile, want, reason);
+            sweepRole(adapter, app, profile, want, reason, suppressPriority);
         }
     }
 
@@ -253,9 +328,9 @@ public final class CarBtAudioRoleGuard {
         }
     }
 
-    /** 读出对端手机在该角色上「正在连接 / 已连接」的设备并逐个请求断开。 */
+    /** 读出对端手机在该角色上「正在连接 / 已连接」的设备并逐个请求断开；同时按需置 PRIORITY_OFF 防回连。 */
     private static void sweepRole(BluetoothAdapter adapter, Context app, int profile,
-                                  String want, String reason) {
+                                  String want, String reason, boolean suppressPriority) {
         Class<?> proxyClass = proxyClass(profile);
         if (proxyClass == null || isProfileMarkedUnsupported(profile)) {
             return; // 本机蓝牙栈没有这个角色（例如手机/平板）
@@ -314,12 +389,21 @@ public final class CarBtAudioRoleGuard {
                             + noConnectedApi.getClass().getSimpleName());
                 }
             }
+            if (suppressPriority) {
+                BluetoothDevice remote = remoteDeviceOrNull(adapter, want);
+                if (remote != null) {
+                    applyPriorityIfNeeded(proxyClass, service, remote, PRIORITY_OFF, profile, reason);
+                }
+            }
             boolean engaged = false;
             for (BluetoothDevice device : targets) {
                 if (!want.equalsIgnoreCase(safeAddress(device))) {
                     continue;
                 }
                 engaged = true;
+                if (suppressPriority) {
+                    applyPriorityIfNeeded(proxyClass, service, device, PRIORITY_OFF, profile, reason);
+                }
                 disconnectWith(proxyClass, service, device, profile, reason);
             }
             if (!engaged && !"poll".equals(reason)) {
@@ -392,6 +476,10 @@ public final class CarBtAudioRoleGuard {
                 public void onServiceConnected(int p, BluetoothProfile service) {
                     try {
                         if (proxyClass.isInstance(service)) {
+                            if (Hs5DevicePolicy.isBtAutoToggleEnabled(app)) {
+                                recordSuppressedMac(app, safeAddress(device));
+                                applyPriorityIfNeeded(proxyClass, service, device, PRIORITY_OFF, profile, reason);
+                            }
                             disconnectWith(proxyClass, service, device, profile, reason);
                         }
                     } finally {
@@ -444,6 +532,168 @@ public final class CarBtAudioRoleGuard {
             Throwable root = failure.getCause() == null ? failure : failure.getCause();
             Log.w(TAG, label(profile) + " disconnect failed for " + address
                     + " (" + reason + "): " + root);
+        }
+    }
+
+    private static void applyPriorityIfNeeded(Class<?> proxyClass, Object service, BluetoothDevice device,
+                                              int targetPriority, int profile, String reason) {
+        if (device == null) {
+            return;
+        }
+        String address = safeAddress(device);
+        try {
+            Method getPriority = proxyClass.getMethod("getPriority", BluetoothDevice.class);
+            getPriority.setAccessible(true);
+            Object cur = getPriority.invoke(service, device);
+            if (cur instanceof Integer && ((Integer) cur) == targetPriority) {
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Method setPriority = proxyClass.getMethod("setPriority", BluetoothDevice.class, int.class);
+            setPriority.setAccessible(true);
+            Object accepted = setPriority.invoke(service, device, targetPriority);
+            Log.i(TAG, label(profile) + " setPriority(" + targetPriority + ") for " + address
+                    + " (" + reason + ") accepted=" + accepted);
+        } catch (Throwable failure) {
+            Throwable root = failure.getCause() == null ? failure : failure.getCause();
+            if (!"poll".equals(reason)) {
+                Log.w(TAG, label(profile) + " setPriority(" + targetPriority + ") failed for " + address
+                        + " (" + reason + "): " + root);
+            }
+        }
+    }
+
+    private static boolean restorePriorityList(Context app, Set<String> macs, String reason) {
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null) {
+            return false;
+        }
+        try {
+            if (!adapter.isEnabled()) {
+                return false;
+            }
+        } catch (Throwable ignored) {
+        }
+        boolean anyRestored = false;
+        for (int profile : new int[]{PROFILE_A2DP_SINK, PROFILE_HEADSET_CLIENT}) {
+            Class<?> proxyClass = proxyClass(profile);
+            if (proxyClass == null || isProfileMarkedUnsupported(profile)) {
+                continue;
+            }
+            final CountDownLatch latch = new CountDownLatch(1);
+            final Object[] box = new Object[1];
+            try {
+                boolean ok = adapter.getProfileProxy(app, new BluetoothProfile.ServiceListener() {
+                    @Override
+                    public void onServiceConnected(int p, BluetoothProfile service) {
+                        box[0] = service;
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onServiceDisconnected(int p) {
+                        latch.countDown();
+                    }
+                }, profile);
+                if (!ok) {
+                    continue;
+                }
+                if (!latch.await(RESTORE_BLOCKING_TIMEOUT_MS, TimeUnit.MILLISECONDS) || box[0] == null) {
+                    continue;
+                }
+                BluetoothProfile service = (BluetoothProfile) box[0];
+                try {
+                    if (proxyClass.isInstance(service)) {
+                        anyRestored = true;
+                        for (String mac : macs) {
+                            BluetoothDevice remote = remoteDeviceOrNull(adapter, mac);
+                            if (remote != null) {
+                                applyPriorityIfNeeded(proxyClass, service, remote, PRIORITY_ON, profile, reason);
+                            }
+                        }
+                    }
+                } finally {
+                    try {
+                        adapter.closeProfileProxy(profile, service);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return anyRestored;
+            } catch (Throwable failure) {
+                Log.w(TAG, label(profile) + " restorePriorities failed (" + reason + "): "
+                        + failure.getClass().getSimpleName());
+            }
+        }
+        return anyRestored;
+    }
+
+    static boolean shouldSuppressPriority(boolean btAutoToggleEnabled, String mac) {
+        return btAutoToggleEnabled && !normalize(mac).isEmpty();
+    }
+
+    private static void recordSuppressedMac(Context app, String mac) {
+        String normalized = normalize(mac).toUpperCase(Locale.ROOT);
+        if (normalized.isEmpty() || app == null) {
+            return;
+        }
+        try {
+            SharedPreferences sp = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            Set<String> cur = sp.getStringSet(KEY_SUPPRESSED_MACS, null);
+            if (cur != null && cur.contains(normalized)) {
+                return;
+            }
+            Set<String> next = new HashSet<>();
+            if (cur != null) {
+                next.addAll(cur);
+            }
+            next.add(normalized);
+            sp.edit().putStringSet(KEY_SUPPRESSED_MACS, next).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Set<String> peekSuppressedMacs(Context app) {
+        if (app == null) {
+            return Collections.emptySet();
+        }
+        try {
+            SharedPreferences sp = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            Set<String> cur = sp.getStringSet(KEY_SUPPRESSED_MACS, null);
+            if (cur == null || cur.isEmpty()) {
+                return Collections.emptySet();
+            }
+            return new LinkedHashSet<>(cur);
+        } catch (Throwable ignored) {
+            return Collections.emptySet();
+        }
+    }
+
+    private static void clearSuppressedMacs(Context app) {
+        if (app == null) {
+            return;
+        }
+        try {
+            app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(KEY_SUPPRESSED_MACS)
+                    .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static BluetoothDevice remoteDeviceOrNull(BluetoothAdapter adapter, String mac) {
+        String normalized = normalize(mac).toUpperCase(Locale.ROOT);
+        if (normalized.isEmpty()) {
+            return null;
+        }
+        try {
+            return adapter.getRemoteDevice(normalized);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 

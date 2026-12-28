@@ -796,7 +796,7 @@ fun HongqiSettingsScreen(
                     SettingSwitchRow(
                         p = p,
                         title = "CarPlay 稳定后自动关蓝牙",
-                        subtitle = "连接 20 秒后关掉蓝牙防抢音频，CarPlay 断开自动恢复；媒体和通话都走 CarPlay，蓝牙只用于建立连接",
+                        subtitle = "连接前即拦截原车蓝牙电话/音乐抢占，稳定 10 秒后自动关蓝牙；退出或关闭时自动恢复，媒体和通话都走 CarPlay",
                         checked = btAutoToggle,
                         onCheckedChange = onToggleBtAutoToggle,
                     )
