@@ -131,7 +131,7 @@ object CarUpConnectionErrorMapper {
         // Wired errors
         ErrorSpec(
             "WD-02-MFI-PERM", "认证模块的 USB 弹框没有回应",
-            "系统询问是否允许红旗智联使用 USB 认证模块，但超时没有回应或认证读取失败。",
+            "系统询问是否允许红旗车联使用 USB 认证模块，但超时没有回应或认证读取失败。",
             "检查 MFi 认证模块或本地证书设置，拔插后重试。", 2, TransportKind.WIRED,
         ),
         ErrorSpec(
@@ -141,12 +141,12 @@ object CarUpConnectionErrorMapper {
         ),
         ErrorSpec(
             "WD-05-PERM-WAIT", "请在车机上允许 USB",
-            "iPhone 已接上，Android 正等待你确认红旗智联可以使用该 USB 设备。",
+            "iPhone 已接上，Android 正等待你确认红旗车联可以使用该 USB 设备。",
             "在弹框里勾选「默认情况下用于该 USB 设备」，再点「确定」。", 5, TransportKind.WIRED,
         ),
         ErrorSpec(
             "WD-05-PERM-DENY", "没有允许 USB 权限",
-            "系统 USB 授权弹框被拒绝或取消，红旗智联无法读取 iPhone。",
+            "系统 USB 授权弹框被拒绝或取消，红旗车联无法读取 iPhone。",
             "拔下 iPhone 再插上，或在弹框中点「确定」授予 USB 权限。", 5, TransportKind.WIRED,
         ),
         ErrorSpec(
@@ -156,7 +156,7 @@ object CarUpConnectionErrorMapper {
         ),
         ErrorSpec(
             "WD-06-USB-HELD", "别的应用正在占用 iPhone 的 USB",
-            "车机自带互联或其他应用占用了 iPhone USB 接口，红旗智联未能接管。",
+            "车机自带互联或其他应用占用了 iPhone USB 接口，红旗车联未能接管。",
             "关闭车机自带互联等占用 USB 的应用，然后拔下 iPhone 重插。", 6, TransportKind.WIRED,
         ),
         ErrorSpec(

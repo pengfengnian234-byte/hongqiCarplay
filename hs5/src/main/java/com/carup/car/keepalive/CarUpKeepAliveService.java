@@ -259,7 +259,7 @@ public final class CarUpKeepAliveService extends Service {
                 ? new Notification.Builder(this, CHANNEL)
                 : new Notification.Builder(this))
                 .setSmallIcon(android.R.drawable.presence_audio_online)
-                .setContentTitle("红旗智联 · 后台守护")
+                .setContentTitle("红旗车联 · 后台守护")
                 .setContentText("CarPlay 开机守护与 BT/USB 自动监听中")
                 .setOngoing(true);
         PendingIntent contentPi = buildNotificationContentIntent();

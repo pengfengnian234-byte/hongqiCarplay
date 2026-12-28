@@ -8,7 +8,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 /*
- * 全局 MaterialTheme 颜色角色，与红旗智联现代座舱色板统一：
+ * 全局 MaterialTheme 颜色角色，与红旗车联现代座舱色板统一：
  * 日间精瓷银白 (#F4F5F7 / #FFFFFF / #ECEEF2) + 夜间曜石深空 (#0C0E12 / #161920 / #1F242E) + 红旗朱红 (#C81E32 / #E5394E)。
  */
 

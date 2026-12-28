@@ -1,7 +1,7 @@
 {
   "_comment": "Spanish (es) optional overlay for en.json; missing keys fall back to en.json. {name} marks a placeholder.",
   "_language": "es",
-  "app.name": "红旗智联",
+  "app.name": "红旗车联",
   "common.back": "Atrás",
   "common.cancel": "Cancelar",
   "common.choose": "Elegir",

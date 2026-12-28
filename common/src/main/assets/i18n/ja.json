@@ -1,7 +1,7 @@
 {
   "_comment": "Japanese overlay for the base table (assets/i18n/en.json). Optional keys only; missing keys fall back to English. {name} marks a placeholder.",
   "_language": "ja",
-  "app.name": "红旗智联",
+  "app.name": "红旗车联",
   "common.back": "戻る",
   "common.cancel": "キャンセル",
   "common.choose": "選択",

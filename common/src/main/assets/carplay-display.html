@@ -6,7 +6,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#141218">
-<title>红旗智联</title>
+<title>红旗车联</title>
 <style>
 /* Lavender (the app's Material 3 dark scheme). Sizes follow the app: 1u per dp on a 375dp short edge. */
 :root{color-scheme:dark;
@@ -93,7 +93,7 @@ body.live #card{opacity:0;visibility:hidden;transform:translate(-50%,-50%) scale
 const $=id=>document.getElementById(id);
 const surface=$('surface'),canvas=$('canvas'),video=$('video'),card=$('card'),controls=$('controls'),toast=$('toast');
 const route=location.pathname.replace(/\/$/,''),main=route==='/main';
-document.title=main?'Main display · 红旗智联':'Instrument display · 红旗智联';
+document.title=main?'Main display · 红旗车联':'Instrument display · 红旗车联';
 const stream={enabled:true,active:false,width:0,height:0,control:false};
 let socket=null,connection=0,retry=0,stopped=false,reached=false,notice='',noticeUntil=0;
 

@@ -1406,11 +1406,15 @@ private fun SimplifiedSettingsHome(
         autoApEnabled && autoApReady ->
             "车机热点已就绪" + if (manualHotspotSsid.isNotBlank()) " · $manualHotspotSsid" else ""
         autoApEnabled && autoApStarting -> "正在打开车机热点…"
-        autoApEnabled -> "车机热点已开启，等待就绪"
+        autoApEnabled -> "车机热点尚未开启"
         wirelessHotspotMode == WirelessHotspotMode.TBOX ->
             "使用 TBOX 映射热点（自动读取车机配置，无需手填）"
         wirelessHotspotMode == WirelessHotspotMode.MANUAL ->
-            if (needManualFill) "手动热点尚未填写完整" else "当前手动热点：$manualHotspotSsid"
+            when {
+                needManualFill -> "手动热点尚未填写完整"
+                autoApReady -> "热点已就绪 · $manualHotspotSsid"
+                else -> "热点尚未开启（已保存配置：$manualHotspotSsid）"
+            }
         wirelessHotspotMode == WirelessHotspotMode.WIFI_P2P ->
             "系统 Wi-Fi 直连自动建链（平板 / 通用设备推荐）"
         wirelessHotspotMode == WirelessHotspotMode.LOCAL_ONLY_HOTSPOT ->
@@ -1466,11 +1470,10 @@ private fun SimplifiedSettingsHome(
     var hotspotExpanded by rememberSaveable { mutableStateOf(hotspotNeedsAttention) }
     val hotspotSummaryBadge = when {
         hotspotStatusIsError -> "需处理"
-        autoApEnabled && autoApReady -> "已就绪"
+        autoApReady -> "已就绪"
         autoApEnabled && autoApStarting -> "正在打开"
         !isHs5SosCapable && wirelessHotspotMode == WirelessHotspotMode.MANUAL && needManualFill -> "去填写"
-        !isHs5SosCapable && wirelessHotspotMode == WirelessHotspotMode.MANUAL -> manualHotspotSsid
-        else -> hotspotSourceLabel
+        else -> "未开启"
     }
 
     Column(
@@ -2554,7 +2557,7 @@ private fun AboutHongqiDialog(
                     )
                 }
                 Column {
-                    Text("红旗智联", color = p.textPrimary, fontWeight = FontWeight.Bold)
+                    Text("红旗车联", color = p.textPrimary, fontWeight = FontWeight.Bold)
                     Text(
                         text = if (isHs5SosCapable) "HS5 无线 CarPlay 尊享版 ($firmwareLabel)" else "无线 CarPlay 尊享版",
                         color = p.accent,
@@ -2566,7 +2569,7 @@ private fun AboutHongqiDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "红旗智联 · 智能座舱无线互联系统：\n" +
+                    text = "红旗车联 · 智能座舱无线互联系统：\n" +
                         "• 无线 / 有线 CarPlay 双模互联与语音回声消除\n" +
                         "• 红旗 HS5 车机 5GHz 自动热点协同与秒连回切\n" +
                         "• 双屏仪表导航、全屏 V14、360 转向联动与 HUD 路名同步",

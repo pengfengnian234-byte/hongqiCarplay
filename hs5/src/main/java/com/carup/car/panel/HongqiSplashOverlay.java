@@ -27,7 +27,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * 红旗智联「赤旗破晓 · 光瀑迎宾」开屏动画（60fps 逐帧重制版）：
+ * 红旗车联「赤旗破晓 · 光瀑迎宾」开屏动画（60fps 逐帧重制版）：
  * 1) 曜石座舱底色 + 赤红/香槟金中心光晕 + 电影暗角；
  * 2) 赤旗双飘带自中心展开（路径逐段显现，红晕 + 金色光芯）；
  * 3) 48 道星际穿梭光轨 + 透视光网；
@@ -35,7 +35,7 @@ import android.widget.TextView;
  * 5) 三层精密仪表环（36 刻度（12 大 / 24 细）批量绘制、赤红分段弧 + 彗星光头、钛金反向弧）；
  * 6) 「旗贯山河」赤金剑光劈落 + 宽银幕水平镜头光斑 + 冲击波；
  * 7) 28 颗彗星火花 + 16 颗上浮星尘 + 展翼贯穿灯带；
- * 8) 徽标弹性锁入 + 「红 旗 智 联」标题 / 副标题依次浮出 + 双波次斜向金属流光扫过。
+ * 8) 徽标弹性锁入 + 「红 旗 车 联」标题 / 副标题依次浮出 + 双波次斜向金属流光扫过。
  *
  * 流畅度优化：
  * - Choreographer vsync 直接驱动（避免 ValueAnimator 默认帧间隔量化造成的抖动）；
@@ -196,7 +196,7 @@ public final class HongqiSplashOverlay {
             stage.addView(badgeView, blp);
 
             TextView title = new TextView(activity);
-            title.setText("红 旗 智 联");
+            title.setText("红 旗 车 联");
             title.setTextColor(0xFFFFFFFF);
             title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f);
             title.setTypeface(Typeface.DEFAULT_BOLD);

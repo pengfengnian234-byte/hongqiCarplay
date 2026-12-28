@@ -52,7 +52,7 @@ public final class TurnAvmService extends Service {
                 ? new Notification.Builder(this, CHANNEL)
                 : new Notification.Builder(this))
                 .setSmallIcon(android.R.drawable.ic_menu_view)
-                .setContentTitle("红旗智联 · 转向灯 360")
+                .setContentTitle("红旗车联 · 转向灯 360")
                 .setContentText("正在监听转向灯信号")
                 .setOngoing(true)
                 .build();

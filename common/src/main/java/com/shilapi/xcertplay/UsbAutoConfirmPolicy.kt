@@ -19,7 +19,7 @@ internal object UsbAutoConfirmPolicy {
     const val DIALOG_MESSAGE =
         "开启自动确认需要无障碍服务支持。\n" +
             "\n" +
-            "「前往系统设置」：在无障碍列表中打开\"红旗智联 USB 自动授权\"，返回后自动生效；\n" +
+            "「前往系统设置」：在无障碍列表中打开\"红旗车联 USB 自动授权\"，返回后自动生效；\n" +
             "「通过本地 ADB 申请」：由 App 自行开启，部分车机本机 adbd 未开放，可能失败。"
     const val BUTTON_CANCEL = "取消"
     const val BUTTON_OPEN_SETTINGS = "前往系统设置开启"

@@ -275,7 +275,7 @@ fun HongqiReconnectScreen(
         }
 
         Text(
-            text = if (isHs5SosCapable) "红旗智联 · HS5" else "红旗智联",
+            text = if (isHs5SosCapable) "红旗车联 · HS5" else "红旗车联",
             color = BrandFg,
             fontSize = 11.5.sp,
             fontFamily = LavenderSans,

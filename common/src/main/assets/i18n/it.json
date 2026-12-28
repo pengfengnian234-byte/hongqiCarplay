@@ -1,7 +1,7 @@
 {
   "_comment": "Optional Italian overlay. Keys missing here fall back to assets/i18n/en.json; {name} marks a placeholder.",
   "_language": "it",
-  "app.name": "红旗智联",
+  "app.name": "红旗车联",
   "common.back": "Indietro",
   "common.cancel": "Annulla",
   "common.choose": "Scegli",

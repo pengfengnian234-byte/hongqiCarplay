@@ -1,7 +1,7 @@
 {
   "_comment": "Optional Arabic (RTL) overlay. Keys missing here fall back to en.json; {name} marks a placeholder. No bidi control characters are stored — layout handles RTL direction.",
   "_language": "ar",
-  "app.name": "红旗智联",
+  "app.name": "红旗车联",
   "common.back": "رجوع",
   "common.cancel": "إلغاء",
   "common.choose": "اختيار",

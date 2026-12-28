@@ -1,7 +1,7 @@
 {
   "_comment": "Korean overlay for the base table (assets/i18n/en.json). Optional keys only; missing keys fall back to English. {name} marks a placeholder.",
   "_language": "ko",
-  "app.name": "红旗智联",
+  "app.name": "红旗车联",
   "common.back": "뒤로",
   "common.cancel": "취소",
   "common.choose": "선택",

@@ -1,7 +1,7 @@
 {
   "_comment": "Optional German overlay. Keys missing here fall back to assets/i18n/en.json; {name} marks a placeholder.",
   "_language": "de",
-  "app.name": "红旗智联",
+  "app.name": "红旗车联",
   "common.back": "Zurück",
   "common.cancel": "Abbrechen",
   "common.choose": "Auswählen",

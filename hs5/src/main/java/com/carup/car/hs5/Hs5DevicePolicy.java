@@ -608,8 +608,8 @@ public final class Hs5DevicePolicy {
                             && !"Default".equalsIgnoreCase(clean)
                             && !"默认".equals(clean)) {
                         if ("红旗".equals(clean)) {
-                            // 对外 CarPlay 设备名统一为「红旗智联」（iAP2 0x1d01、AirPlay /info 与 Bonjour 一致）。
-                            return "红旗智联";
+                            // 对外 CarPlay 设备名统一为「红旗车联」（iAP2 0x1d01、AirPlay /info 与 Bonjour 一致）。
+                            return "红旗车联";
                         }
                         return clean;
                     }
@@ -617,7 +617,7 @@ public final class Hs5DevicePolicy {
             }
         } catch (Throwable ignored) {
         }
-        return "红旗智联";
+        return "红旗车联";
     }
 
     public static String resolveManufacturer(Context ctx) {

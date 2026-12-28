@@ -752,7 +752,7 @@ public final class ClusterToolsActivity extends Activity {
         } catch (Throwable ignored) {}
         setContentView(page);
 
-        logBuf.append("红旗智联 · 仪表与智驾工具已就绪。\n");
+        logBuf.append("红旗车联 · 仪表与智驾工具已就绪。\n");
         logBuf.append("环境检测：").append(fwInfo.shortBadge()).append("\n");
         if (fwInfo.is3092Family) {
             logBuf.append("适配说明：3092 原厂已是 1920×720 全屏，已自动隐藏 3110 V14/高清选项，保留 30/12 FPS 推流帧率通道。\n");

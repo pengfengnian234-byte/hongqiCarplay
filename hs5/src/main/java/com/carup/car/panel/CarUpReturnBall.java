@@ -33,7 +33,7 @@ import android.widget.TextView;
  * - 回到本应用任意界面时立即隐藏；
  * - 默认停靠在屏幕右侧中部（彻底避开顶部状态栏与底部空调栏）；
  * - 支持全屏自由拖动，松手自动平滑吸附到左侧或右侧边缘；
- * - 停靠后自动半隐藏收进对应侧边（贴边半胶囊），轻点展开完整按钮，再点一键进入红旗智联；也可直接从侧边拖出。
+ * - 停靠后自动半隐藏收进对应侧边（贴边半胶囊），轻点展开完整按钮，再点一键进入红旗车联；也可直接从侧边拖出。
  */
 public final class CarUpReturnBall {
 
@@ -494,7 +494,7 @@ public final class CarUpReturnBall {
                                     applyTuckState.run();
                                     scheduleAutoTuck[0].run();
                                 } else {
-                                    // 展开态轻点：立即隐藏并进入红旗智联
+                                    // 展开态轻点：立即隐藏并进入红旗车联
                                     hide();
                                     openCarUp(app);
                                 }
@@ -636,7 +636,7 @@ public final class CarUpReturnBall {
         }
     }
 
-    /** 现代座舱悬浮胶囊：左侧微弱拖动点阵 + 红旗徽标 + 「红旗智联」文案。 */
+    /** 现代座舱悬浮胶囊：左侧微弱拖动点阵 + 红旗徽标 + 「红旗车联」文案。 */
     private static PillViews buildFloatingPill(Context app, float d) {
         LinearLayout pill = new LinearLayout(app);
         pill.setOrientation(LinearLayout.HORIZONTAL);
@@ -661,7 +661,7 @@ public final class CarUpReturnBall {
             badgeBmp = HongqiHomePage.getBadgeBitmap(app);
         } catch (Throwable ignored) {
         }
-        int iconPx = Math.round(24f * d);
+        int iconPx = Math.round(28f * d);
         LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(iconPx, iconPx);
         iconLp.rightMargin = Math.round(8f * d);
         View badgeView;
@@ -681,7 +681,7 @@ public final class CarUpReturnBall {
         pill.addView(badgeView, iconLp);
 
         TextView label = new TextView(app);
-        label.setText("红旗智联");
+        label.setText("红旗车联");
         label.setTextColor(0xFFF3F5F8);
         label.setTextSize(13.5f);
         label.setTypeface(Typeface.DEFAULT_BOLD);
@@ -758,7 +758,7 @@ public final class CarUpReturnBall {
         Log.i(TAG, "return ball removed");
     }
 
-    /** 返回红旗智联统一宿主 Activity。 */
+    /** 返回红旗车联统一宿主 Activity。 */
     private static void openCarUp(Context app) {
         String component = "com.shilapi.xcertplay.CarPlayHostActivity";
         try {

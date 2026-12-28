@@ -1871,7 +1871,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         if (!launched) {
             awaitingMicPermissionFromSettings = false
-            Toast.makeText(this, "无法打开系统应用权限页，请在车机设置→应用管理中为红旗智联开启麦克风权限", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "无法打开系统应用权限页，请在车机设置→应用管理中为红旗车联开启麦克风权限", Toast.LENGTH_LONG).show()
         }
     }
 

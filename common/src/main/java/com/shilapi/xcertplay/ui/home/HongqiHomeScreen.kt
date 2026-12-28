@@ -90,7 +90,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 红旗智联现代座舱色板：
+ * 红旗车联现代座舱色板：
  * 日间精瓷银白 + 夜间曜石深空 + 红旗朱红，克制留白，零冗余边框。
  */
 private class CockpitPalette(dark: Boolean) {
@@ -396,25 +396,19 @@ fun HongqiHomeScreen(
         isHs5SosCapable -> "HS5"
         else -> ""
     }
-    val hotspotShortStatus = when {
-        autoApReady -> hotspotSsid.ifBlank { "已就绪" }
-        autoApStarting -> "正在打开"
-        !autoApError.isNullOrBlank() -> "打开失败"
-        autoApEnabled -> "待开启"
-        wirelessHotspotMode == WirelessHotspotMode.MANUAL && hotspotSsid.isNotBlank() -> hotspotSsid
-        wirelessHotspotMode == WirelessHotspotMode.MANUAL -> "去填写热点"
-        wirelessHotspotMode == WirelessHotspotMode.WIFI_P2P -> "Wi-Fi 直连"
-        wirelessHotspotMode == WirelessHotspotMode.LOCAL_ONLY_HOTSPOT -> "本地热点"
-        wirelessHotspotMode == WirelessHotspotMode.EXISTING -> "车机热点"
-        wirelessHotspotMode == WirelessHotspotMode.TBOX -> "TBOX 热点"
-        else -> "自动管理"
-    }
+    val hotspotShortStatus = resolveHomeHotspotShortStatus(
+        autoApReady = autoApReady,
+        autoApStarting = autoApStarting,
+        autoApError = autoApError,
+        autoApEnabled = autoApEnabled,
+        wirelessHotspotMode = wirelessHotspotMode,
+        hotspotSsid = hotspotSsid,
+    )
     val hotspotTone = when {
         autoApReady -> ManifestTone.OK
         autoApStarting -> ManifestTone.WARN
         !autoApError.isNullOrBlank() -> ManifestTone.ERROR
-        autoApEnabled -> ManifestTone.WARN
-        wirelessHotspotMode == WirelessHotspotMode.MANUAL && hotspotSsid.isBlank() -> ManifestTone.WARN
+        wirelessHotspotMode == WirelessHotspotMode.MANUAL && !autoApEnabled && hotspotSsid.isBlank() -> ManifestTone.WARN
         else -> ManifestTone.OFF
     }
 
@@ -561,6 +555,7 @@ fun HongqiHomeScreen(
                 isSessionActive = isSessionActive,
                 reconnectExhausted = reconnectExhausted,
                 isWired = isWiredActive,
+                autoApReady = autoApReady,
                 autoApError = autoApError,
                 lastAttemptFailure = lastAttemptFailure,
                 hotspotSsid = hotspotSsid,
@@ -680,7 +675,7 @@ private fun CockpitTopBar(
                 }
             }
             Text(
-                text = "红旗智联",
+                text = "红旗车联",
                 color = p.text,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1497,12 +1492,12 @@ private fun HotspotInfoDialog(
         title = { Text("车机热点", color = p.text, fontWeight = FontWeight.SemiBold, fontFamily = LavenderSans) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val showCredentials = shouldShowHotspotCredentials(autoApReady, ssid)
                 val stateDesc = when {
                     autoApReady -> "热点已就绪"
                     autoApStarting -> "正在打开热点…"
-                    !autoApError.isNullOrBlank() -> "热点没有打开，可以点重试"
-                    autoApEnabled -> "等待打开热点"
-                    else -> "当前使用手动热点"
+                    !autoApError.isNullOrBlank() -> "热点尚未打开，可以点重试"
+                    else -> "热点尚未开启"
                 }
                 Text(
                     text = stateDesc,
@@ -1511,25 +1506,25 @@ private fun HotspotInfoDialog(
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = LavenderSans,
                 )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(p.bg)
-                        .border(1.dp, p.hairline, RoundedCornerShape(12.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text("热点名称：${ssid.ifBlank { "尚未配置" }}", color = p.text, fontSize = 14.5.sp, fontFamily = LavenderSans)
-                    Text("热点密码：${passphrase.ifBlank { "尚未配置" }}", color = p.text, fontSize = 14.5.sp, fontFamily = LavenderSans)
-                    Text(
-                        "频段：${if (channel > 0) "5GHz 信道 $channel" else "自动"}",
-                        color = p.sub,
-                        fontSize = 14.sp,
-                        fontFamily = LavenderSans,
-                    )
-                }
-                if (ssid.isNotBlank()) {
+                if (showCredentials) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.bg)
+                            .border(1.dp, p.hairline, RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("热点名称：$ssid", color = p.text, fontSize = 14.5.sp, fontFamily = LavenderSans)
+                        Text("热点密码：${passphrase.ifBlank { "无密码" }}", color = p.text, fontSize = 14.5.sp, fontFamily = LavenderSans)
+                        Text(
+                            "频段：${if (channel > 0) "5GHz 信道 $channel" else "自动"}",
+                            color = p.sub,
+                            fontSize = 14.sp,
+                            fontFamily = LavenderSans,
+                        )
+                    }
                     val qrBmp = remember(ssid, passphrase) {
                         val uri = WifiQrHelper.buildWifiQrUri(ssid, passphrase)
                         WifiQrHelper.renderQrBitmap(uri, 340)?.asImageBitmap()
@@ -1563,6 +1558,29 @@ private fun HotspotInfoDialog(
                                 fontFamily = LavenderSans,
                             )
                         }
+                    }
+                } else {
+                    val emptyHint = when {
+                        autoApStarting -> "热点启动完成后，这里会自动显示名称、密码与扫码二维码。"
+                        !autoApError.isNullOrBlank() -> "当前未检测到可用热点，可点击「重试」重新打开，或前往「连接设置」检查。"
+                        autoApEnabled -> "车机热点尚未启动，开启后这里会显示热点名称、密码与扫码二维码。"
+                        else -> "当前未检测到已开启的热点，请先开启设备热点并在「连接设置」中确认配置。"
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.bg)
+                            .border(1.dp, p.hairline, RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            text = emptyHint,
+                            color = p.sub,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            fontFamily = LavenderSans,
+                        )
                     }
                 }
             }
@@ -1662,7 +1680,7 @@ private fun DisclaimerDialog(p: CockpitPalette, onDismiss: () -> Unit) {
         title = { Text("安全须知与免责声明", color = p.text, fontWeight = FontWeight.SemiBold, fontFamily = LavenderSans) },
         text = {
             Text(
-                text = "1. 本软件（红旗智联）仅供个人技术研究与红旗 HS5 智能座舱互联适配使用。\n" +
+                text = "1. 本软件（红旗车联）仅供个人技术研究与红旗 HS5 智能座舱互联适配使用。\n" +
                     "2. 严禁在车辆行驶过程中操作本软件的设置、仪表刷写及高级调试选项，驾驶安全第一。\n" +
                     "3. 仪表工具的刷写与分辨率切换仅限确认支持的 HS5 车型按提示使用，操作前请保持驻车 P 挡。",
                 color = p.sub,
@@ -1689,6 +1707,7 @@ private fun DiagnosticLogDialog(
     isSessionActive: Boolean,
     reconnectExhausted: Boolean,
     isWired: Boolean,
+    autoApReady: Boolean,
     autoApError: String?,
     lastAttemptFailure: String?,
     hotspotSsid: String,
@@ -1778,7 +1797,7 @@ private fun DiagnosticLogDialog(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DiagnosticLinkButton(p, "三步连接指引", onOpenConnectWizard, Modifier.weight(1f))
-                    if (hotspotSsid.isNotBlank()) {
+                    if (shouldShowHotspotCredentials(autoApReady, hotspotSsid)) {
                         DiagnosticLinkButton(p, "热点二维码", onOpenHotspotInfo, Modifier.weight(1f))
                     }
                 }
@@ -1886,11 +1905,11 @@ private fun ConnectWizardDialog(
 ) {
     val step1Ok = btEnabled
     val step1Sub = if (step1Ok) "车机蓝牙已打开" else "车机蓝牙还没打开，点这里去打开"
-    val step2Ok = autoApReady || hotspotSsid.isNotBlank()
+    val step2Ok = autoApReady
     val step2Sub = if (step2Ok) {
         "热点已就绪${if (hotspotSsid.isNotBlank()) "（$hotspotSsid）" else ""}"
     } else {
-        "还没有可用的车机热点，点这里去检查"
+        "车机热点尚未开启，点这里去开启或检查"
     }
     val step3Ok = bondedCount > 0
     val step3Sub = if (step3Ok) {
@@ -2003,4 +2022,25 @@ private fun loadAssetImageBitmap(context: Context, assetPath: String): ImageBitm
     }.getOrNull()
     if (decoded != null) homeAssetBmpCache.putIfAbsent(assetPath, decoded)
     return decoded
+}
+
+/** 仅当热点已实际开启并就绪时才向用户展示名称、密码与扫码二维码，避免未开启或首次安装时制造已开启错觉。 */
+internal fun shouldShowHotspotCredentials(autoApReady: Boolean, ssid: String): Boolean =
+    autoApReady && ssid.isNotBlank()
+
+/** 首页「无线热点」快捷卡片副标题：未就绪时不暴露未开启的热点名称。 */
+internal fun resolveHomeHotspotShortStatus(
+    autoApReady: Boolean,
+    autoApStarting: Boolean,
+    autoApError: String?,
+    autoApEnabled: Boolean,
+    wirelessHotspotMode: WirelessHotspotMode,
+    hotspotSsid: String,
+): String = when {
+    autoApReady -> hotspotSsid.ifBlank { "已就绪" }
+    autoApStarting -> "正在打开"
+    !autoApError.isNullOrBlank() -> "未开启（打开失败）"
+    autoApEnabled -> "未开启"
+    wirelessHotspotMode == WirelessHotspotMode.MANUAL && hotspotSsid.isBlank() -> "去填写热点"
+    else -> "未开启"
 }

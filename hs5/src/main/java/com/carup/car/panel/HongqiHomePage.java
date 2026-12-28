@@ -18,7 +18,7 @@ import java.io.InputStream;
 import java.util.Calendar;
 
 /**
- * Shared 红旗智联 card/button visual style helpers for {@link ClusterToolsActivity}.
+ * Shared 红旗车联 card/button visual style helpers for {@link ClusterToolsActivity}.
  * Home screen UI itself is rendered in pure Compose via HongqiHomeScreen.kt.
  */
 public final class HongqiHomePage {
