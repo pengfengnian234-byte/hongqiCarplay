@@ -1545,6 +1545,16 @@ public final class VehicleStateResponder implements VehicleLaneBridge.Handler {
                     int code = com.carup.car.cluster.QisiClimateBridge.resolveVentCombination(
                             Boolean.valueOf(!upper && !lower), Boolean.valueOf(lower), Boolean.valueOf(upper));
                     ok = code > 0 && com.carup.car.cluster.HqClimateBridge.setVentMode(ctx, code);
+                } else if (iid == 1026L && value instanceof Number) {
+                    ok = com.carup.car.cluster.HqClimateBridge.setSeatHeatLevel(ctx, 0, ((Number) value).intValue());
+                } else if (iid == 1027L && value instanceof Boolean) {
+                    int target = Boolean.TRUE.equals(value) ? seatHeatOnLevel(values.get(1026L)) : 0;
+                    ok = com.carup.car.cluster.HqClimateBridge.setSeatHeatLevel(ctx, 0, target);
+                } else if (iid == 1030L && value instanceof Number) {
+                    ok = com.carup.car.cluster.HqClimateBridge.setSeatHeatLevel(ctx, 1, ((Number) value).intValue());
+                } else if (iid == 1031L && value instanceof Boolean) {
+                    int target = Boolean.TRUE.equals(value) ? seatHeatOnLevel(values.get(1030L)) : 0;
+                    ok = com.carup.car.cluster.HqClimateBridge.setSeatHeatLevel(ctx, 1, target);
                 } else {
                     return true;
                 }
@@ -1627,12 +1637,35 @@ public final class VehicleStateResponder implements VehicleLaneBridge.Handler {
                 double level = ((Number) value).doubleValue();
                 return level == 0.0d || level == 1.0d;
             }
+            case 1026: // 主驾座椅加热档位（0..3）
+            case 1030: { // 副驾座椅加热档位（0..3）
+                if (!(value instanceof Number)) {
+                    return false;
+                }
+                double d = ((Number) value).doubleValue();
+                if (!Double.isFinite(d) || d != Math.rint(d)) {
+                    return false;
+                }
+                long level = (long) d;
+                return level >= 0L && level <= 3L;
+            }
             case 514: case 515: case 519: case 524: case 526: case 528: case 530:
             case 533: case 538: case 549: case 550: case 554: case 559: case 560:
+            case 1027: case 1031:
                 return value instanceof Boolean;
             default:
                 return true;
         }
+    }
+
+    private static int seatHeatOnLevel(Object currentLevel) {
+        if (currentLevel instanceof Number) {
+            int n = ((Number) currentLevel).intValue();
+            if (n >= 1 && n <= 3) {
+                return n;
+            }
+        }
+        return 1;
     }
 
     /** 参照实现 gf.a(Map) 无车辆 HAL 分支同款：把接受的请求值持久化为本地 LIVI 状态。 */

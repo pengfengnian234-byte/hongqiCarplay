@@ -431,8 +431,8 @@ public final class QisiClimateBridge {
                 || "zonesSynced".equals(key) || "maxDefrost".equals(key);
     }
 
-    /** 单键校验：合法返回 null，否则返回本地化错误文案。 */
-    private static String validateClimateEntry(String key, Object value) {
+    /** 单键校验：合法返回 null，否则返回本地化错误文案（包内可见供 HqClimateBridge 复用）。 */
+    static String validateClimateEntry(String key, Object value) {
         switch (key) {
             case "on":
             case "ac":
