@@ -250,6 +250,11 @@ public final class HqClimateBridge {
         return t != null ? t : BINDER_TRANSPORT;
     }
 
+    /** 供同包 22款原车服务桥（如 HqClusterMediaBridge）复用已连好的 HQVehicleService Binder。 */
+    static IBinder rawBinder() {
+        return remote;
+    }
+
     public static void start(Context context) {
         if (context == null) return;
         Context application = context.getApplicationContext();

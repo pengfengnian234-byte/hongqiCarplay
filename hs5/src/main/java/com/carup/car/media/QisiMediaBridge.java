@@ -3,6 +3,7 @@ package com.carup.car.media;
 import android.content.Context;
 import android.util.Log;
 
+import com.carup.car.cluster.HqClusterMediaBridge;
 import com.carup.car.cluster.QisiClusterBridge;
 
 import java.nio.charset.Charset;
@@ -139,6 +140,7 @@ public final class QisiMediaBridge {
     public static void start(Context context) {
         if (context == null) return;
         app = context.getApplicationContext();
+        HqClusterMediaBridge.start(app);
     }
 
     public static void stop() {
@@ -158,8 +160,12 @@ public final class QisiMediaBridge {
         lastCoverDigest = null;
         libSession = null;
         if (context != null) {
-            QisiClusterBridge.sendMusic(context, "", "", "", "", 0, 0);
+            boolean ok = QisiClusterBridge.sendMusic(context, "", "", "", "", 0, 0);
+            if (!ok) {
+                HqClusterMediaBridge.sendMusic(context, "", "", "", 0);
+            }
         }
+        HqClusterMediaBridge.stop();
         CarPlayMediaSessionService.updateNowPlaying("", "", "", false, null, -1L, -1L);
     }
 
@@ -226,7 +232,10 @@ public final class QisiMediaBridge {
             if (cachedTitle.isEmpty()) {
                 if (cachedStatus == 0 && !lastKey.isEmpty()) {
                     lastKey = "";
-                    QisiClusterBridge.sendMusic(context, "", "", "", "", 0, 0);
+                    boolean cleared = QisiClusterBridge.sendMusic(context, "", "", "", "", 0, 0);
+                    if (!cleared) {
+                        HqClusterMediaBridge.sendMusic(context, "", "", "", 0);
+                    }
                     // 提交 CarPlay 媒体单例
                     com.carup.car.ultra.CarPlayDataHub.get()
                             .submitMedia("", "", "", false);
@@ -245,6 +254,10 @@ public final class QisiMediaBridge {
                             cachedStatus > 0);
             boolean ok = QisiClusterBridge.sendMusic(context, cachedTitle, cachedArtist,
                     cachedAlbum, "", Math.max(cachedStatus, 0), 0);
+            if (!ok) {
+                ok = HqClusterMediaBridge.sendMusic(context, cachedTitle, cachedArtist,
+                        cachedAlbum, Math.max(cachedStatus, 0));
+            }
             CarPlayMediaSessionService.updateNowPlaying(
                     cachedTitle,
                     cachedArtist,
