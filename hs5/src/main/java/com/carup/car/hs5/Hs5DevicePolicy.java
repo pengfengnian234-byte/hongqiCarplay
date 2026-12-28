@@ -608,9 +608,8 @@ public final class Hs5DevicePolicy {
                             && !"Default".equalsIgnoreCase(clean)
                             && !"默认".equals(clean)) {
                         if ("红旗".equals(clean)) {
-                            // 与参照实现一致：对外设备名固定 "xcertplay iPhone"（参照实现 CarPlayHostActivity.java:3523 / 3720）。
-                            // 偏好里的乱码（U+FFFD）会原样变成对外名字，所以清洗时一并剔除（12-23 平板实测）。
-                            return "xcertplay iPhone";
+                            // 对外 CarPlay 设备名统一为「红旗智联」（iAP2 0x1d01、AirPlay /info 与 Bonjour 一致）。
+                            return "红旗智联";
                         }
                         return clean;
                     }
@@ -618,7 +617,7 @@ public final class Hs5DevicePolicy {
             }
         } catch (Throwable ignored) {
         }
-        return "xcertplay iPhone";
+        return "红旗智联";
     }
 
     public static String resolveManufacturer(Context ctx) {

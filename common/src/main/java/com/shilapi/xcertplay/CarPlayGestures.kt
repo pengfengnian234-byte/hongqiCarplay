@@ -290,3 +290,27 @@ class CarPlayGestures(
         }
     }
 }
+
+/** 左侧顶部 1/8×1/4 区域单指边缘下滑打开设置的起点判定。 */
+internal fun shouldCaptureLeftEdgeSettingsGesture(
+    moreGesturesEnabled: Boolean,
+    x: Float,
+    y: Float,
+    width: Int,
+    height: Int,
+): Boolean {
+    if (!moreGesturesEnabled || width <= 0 || height <= 0) return false
+    return x in 0f..(width / 8f) && y in 0f..(height / 4f)
+}
+
+/** 仅当单指沿左侧边缘从顶部滑到底部 3/4 以下抬手才打开设置；轻点（如左侧温控快捷键）回放给 CarPlay。 */
+internal fun shouldOpenMenuOnLeftEdgeUp(
+    eligible: Boolean,
+    x: Float,
+    y: Float,
+    width: Int,
+    height: Int,
+): Boolean {
+    if (!eligible || width <= 0 || height <= 0) return false
+    return x in 0f..(width / 8f) && y in (height * 3f / 4f)..height.toFloat()
+}
