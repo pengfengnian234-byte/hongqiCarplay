@@ -277,6 +277,7 @@ internal class MicrophoneUplink(
     private val context: Context,
     private val config: MicrophoneConfig,
     microphoneGainPercent: Int,
+    private val onReleased: () -> Unit = {},
 ) : Closeable {
     private val microphoneGainPercent = MicrophoneGain.sanitize(microphoneGainPercent)
     private val running = MicrophoneWorker()
@@ -719,6 +720,8 @@ internal class MicrophoneUplink(
             // 参照实现 t61.java:185-239：工作线程收尾（录音器已释放、焦点已放弃）写一行 stopped，
             // 进诊断事件环、诊断开关打开时再打 logcat
             writeMicrophoneDiagnostic("microphone worker stopped; recorders released before focus abandonment")
+            // 必须在 OEM source=7 录音焦点真实放弃之后通知宿主恢复媒体焦点，避免挂断/松手瞬间与车机仲裁竞态。
+            runCatching { onReleased() }
         } else {
             runCatching { MicInputRouter.resetAec() }
         }

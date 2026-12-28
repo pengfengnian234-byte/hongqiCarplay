@@ -60,6 +60,9 @@ public final class MicInputRouter {
     private static Method mCreateRecordAttr;
     private static Method mGetSourceFromBundle;
     private static AudioFocusRequest activeFocusRequest;
+    /** 上一次已验证有真实信号的采集路由缓存，缩短连续微信语音/通话二次开麦的首字延迟。 */
+    private static volatile int[] cachedWorkingCandidate;
+    private static volatile int cachedWorkingSampleRate = 0;
 
     // ---- Speex AEC（ch2/3=主麦，ch0/1=远端参考，跨读取连续 160 样本成帧，仅 refPeak > 32 处理）----
     private static AecEngine aec;
@@ -265,9 +268,19 @@ public final class MicInputRouter {
         if (mCreateRecordAttr == null || mGetSourceFromBundle == null) return;
         synchronized (FOCUS_LOCK) {
             if (activeFocusRequest != null) {
-                // 参照实现 al2.a()（al2.java:27-32）：已有焦点请求时重复请求直接抛 IllegalStateException，不静默返回。
-                // 焦点每个麦克风工作线程只请求一次（参照实现 t61.b 开头的 al2.a()），建录音器（a.i）时不重复请求。
-                throw new IllegalStateException("Check failed.");
+                // 连续发微信语音 / 通话刚结束立即开麦时，上一工作线程收尾可能比新线程晚几毫秒；
+                // 先安全释放残留的旧静态焦点请求，避免抛 Check failed 直接杀死新录音线程导致语音录空。
+                AudioFocusRequest stale = activeFocusRequest;
+                activeFocusRequest = null;
+                try {
+                    AudioManager staleAm = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+                    if (staleAm != null) {
+                        int abandonRes = staleAm.abandonAudioFocusRequest(stale);
+                        Log.w(TAG, "OEM record focus replaced stale request abandonResult=" + abandonRes);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "OEM record focus stale abandon failed: " + t.getClass().getSimpleName());
+                }
             }
             final Object attrObj;
             final Object srcObj;
@@ -390,6 +403,20 @@ public final class MicInputRouter {
         bufferBytes = recordBufferBytes();
         boolean preferHs5Multi = (requestedMask == AudioFormat.CHANNEL_IN_MONO) && sampleRate > 0;
         if (preferHs5Multi) {
+            int[] cached = getCachedWorkingCandidate(sampleRate);
+            if (cached != null) {
+                AudioRecord fastRec = cached[1] != 0
+                        ? tryBuildIndexMask(cached[0], sampleRate, cached[1], cached[2], cached[3], bufferBytes)
+                        : openMonoRecord(cached[0], sampleRate, bufferBytes);
+                if (fastRec != null) {
+                    Log.i(TAG, "microphone fast-reused cached source=" + cached[0]
+                            + " mask=0x" + Integer.toHexString(cached[1])
+                            + " ch=" + cached[2]);
+                    return fastRec;
+                }
+                Log.w(TAG, "microphone cached source open failed; falling back to full probe");
+                resetCachedCandidateForTest();
+            }
             int[][] group1 = {
                     {MediaRecorder.AudioSource.VOICE_COMMUNICATION, INDEX_MASK_4CH, 4, MODE_4CH_MIC23_REF01},
                     {MediaRecorder.AudioSource.VOICE_COMMUNICATION, INDEX_MASK_2CH_MIC, 2, MODE_2CH_DIRECT},
@@ -429,6 +456,9 @@ public final class MicInputRouter {
                     // 峰值跟随实际采用的候选——两组都低于阈值、重开的是第二组时，
                     // 改前打印的是第一组的峰值。
                     int peak = step == bestStep2 ? bestPeak2 : bestPeak1;
+                    if (shouldCacheProbedCandidate(peak)) {
+                        cacheWorkingCandidate(sampleRate, step);
+                    }
                     Log.i(TAG, "microphone selected source=" + step[0]
                             + " mask=0x" + Integer.toHexString(step[1])
                             + " ch=" + step[2] + " peak=" + peak);
@@ -462,6 +492,30 @@ public final class MicInputRouter {
         capture4ch = false;
         route(rec);
         return rec;
+    }
+
+    static boolean shouldCacheProbedCandidate(int peak) {
+        return peak > 0;
+    }
+
+    static void cacheWorkingCandidate(int sampleRate, int[] step) {
+        if (sampleRate > 0 && step != null && step.length >= 4) {
+            cachedWorkingCandidate = step.clone();
+            cachedWorkingSampleRate = sampleRate;
+        }
+    }
+
+    static int[] getCachedWorkingCandidate(int sampleRate) {
+        int[] cached = cachedWorkingCandidate;
+        if (cached != null && sampleRate > 0 && cachedWorkingSampleRate == sampleRate) {
+            return cached.clone();
+        }
+        return null;
+    }
+
+    public static void resetCachedCandidateForTest() {
+        cachedWorkingCandidate = null;
+        cachedWorkingSampleRate = 0;
     }
 
     /**

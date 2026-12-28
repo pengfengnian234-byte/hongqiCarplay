@@ -45,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -53,6 +54,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +96,12 @@ import com.shilapi.xcertplay.ui.home.CarUpConnectionErrorMapper
 import com.shilapi.xcertplay.ui.components.LvIcon
 import com.shilapi.xcertplay.ui.components.rememberMerchantAdaptedDensity
 import com.shilapi.xcertplay.ui.theme.LavenderSans
+import com.shilapi.xcertplay.update.GitHubAppUpdater
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 enum class HongqiSettingsTab(val title: String, @param:DrawableRes val icon: Int) {
@@ -262,6 +271,7 @@ fun HongqiSettingsScreen(
     var showIphonePicker by rememberSaveable { mutableStateOf(false) }
     var showHotspotDialog by rememberSaveable { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
+    var showUpdater by rememberSaveable { mutableStateOf(false) }
     var showResetPresetConfirm by rememberSaveable { mutableStateOf(false) }
     // 高级设置入口：单页收纳不重复的高级项（不再使用 6 标签页）。
     var showAllAdvanced by rememberSaveable { mutableStateOf(false) }
@@ -325,6 +335,7 @@ fun HongqiSettingsScreen(
                     onBackHome = onBackHome,
                     onCancel = onCancel,
                     onShowAbout = { showAbout = true },
+                    onCheckUpdate = { showUpdater = true },
                     onExitApp = onExitApp,
                 )
             }
@@ -981,7 +992,19 @@ fun HongqiSettingsScreen(
                 badgeBmp = badgeBmp,
                 isHs5SosCapable = isHs5SosCapable,
                 firmwareLabel = firmwareLabel,
+                onCheckUpdate = {
+                    showAbout = false
+                    showUpdater = true
+                },
                 onDismiss = { showAbout = false },
+            )
+        }
+
+        if (showUpdater) {
+            AppUpdateDialog(
+                p = p,
+                badgeBmp = badgeBmp,
+                onDismiss = { showUpdater = false },
             )
         }
 
@@ -1362,6 +1385,7 @@ private fun SimplifiedSettingsHome(
     onBackHome: () -> Unit,
     onCancel: () -> Unit = {},
     onShowAbout: () -> Unit,
+    onCheckUpdate: () -> Unit = {},
     onExitApp: () -> Unit,
 ) {
     val preferredName = bondedIphones.firstOrNull { (_, mac) ->
@@ -1901,48 +1925,101 @@ private fun SimplifiedSettingsHome(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            val advancedSource = remember { MutableInteractionSource() }
-            val advancedPressed by advancedSource.collectIsPressedAsState()
-            val advancedScale by animateFloatAsState(
-                targetValue = if (advancedPressed) 0.96f else 1f,
-                animationSpec = tween(durationMillis = 70, easing = FastOutSlowInEasing),
-                label = "advanced-press",
-            )
+            val ctxForVersion = LocalContext.current
+            val installedVersion = remember(ctxForVersion) {
+                GitHubAppUpdater.getInstalledVersionName(ctxForVersion)
+            }
             Row(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        scaleX = advancedScale
-                        scaleY = advancedScale
-                    }
-                    .clip(RoundedCornerShape(50))
-                    .background(if (advancedPressed) p.selectedBg else p.bgCard)
-                    .border(1.dp, if (advancedPressed) p.accent else p.border, RoundedCornerShape(50))
-                    .clickable(
-                        interactionSource = advancedSource,
-                        indication = null,
-                        role = Role.Button,
-                        onClick = onOpenAdvanced,
-                    )
-                    .padding(horizontal = 20.dp),
+                modifier = Modifier.fillMaxHeight(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = "专业设置",
-                    color = p.textPrimary,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = LavenderSans,
-                    maxLines = 1,
+                val advancedSource = remember { MutableInteractionSource() }
+                val advancedPressed by advancedSource.collectIsPressedAsState()
+                val advancedScale by animateFloatAsState(
+                    targetValue = if (advancedPressed) 0.96f else 1f,
+                    animationSpec = tween(durationMillis = 70, easing = FastOutSlowInEasing),
+                    label = "advanced-press",
                 )
-                Text(
-                    text = "画面 / 音质 / 诊断",
-                    color = p.textMuted,
-                    fontSize = 12.5.sp,
-                    fontFamily = LavenderSans,
-                    maxLines = 1,
+                Row(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            scaleX = advancedScale
+                            scaleY = advancedScale
+                        }
+                        .clip(RoundedCornerShape(50))
+                        .background(if (advancedPressed) p.selectedBg else p.bgCard)
+                        .border(1.dp, if (advancedPressed) p.accent else p.border, RoundedCornerShape(50))
+                        .clickable(
+                            interactionSource = advancedSource,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onOpenAdvanced,
+                        )
+                        .padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "专业设置",
+                        color = p.textPrimary,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = LavenderSans,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "画面 / 音质 / 诊断",
+                        color = p.textMuted,
+                        fontSize = 12.5.sp,
+                        fontFamily = LavenderSans,
+                        maxLines = 1,
+                    )
+                }
+                val updateSource = remember { MutableInteractionSource() }
+                val updatePressed by updateSource.collectIsPressedAsState()
+                val updateScale by animateFloatAsState(
+                    targetValue = if (updatePressed) 0.96f else 1f,
+                    animationSpec = tween(durationMillis = 70, easing = FastOutSlowInEasing),
+                    label = "update-press",
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            scaleX = updateScale
+                            scaleY = updateScale
+                        }
+                        .clip(RoundedCornerShape(50))
+                        .background(if (updatePressed) p.selectedBg else p.bgCard)
+                        .border(1.dp, if (updatePressed) p.accent else p.border, RoundedCornerShape(50))
+                        .clickable(
+                            interactionSource = updateSource,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onCheckUpdate,
+                        )
+                        .padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "在线更新",
+                        color = p.textPrimary,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = LavenderSans,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "v$installedVersion",
+                        color = p.textMuted,
+                        fontSize = 12.5.sp,
+                        fontFamily = LavenderSans,
+                        maxLines = 1,
+                    )
+                }
             }
             val exitSource = remember { MutableInteractionSource() }
             val exitPressed by exitSource.collectIsPressedAsState()
@@ -2542,8 +2619,11 @@ private fun AboutHongqiDialog(
     badgeBmp: ImageBitmap?,
     isHs5SosCapable: Boolean,
     firmwareLabel: String,
+    onCheckUpdate: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
+    val ctx = LocalContext.current
+    val versionName = remember(ctx) { GitHubAppUpdater.getInstalledVersionName(ctx) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = p.bgCard,
@@ -2561,11 +2641,12 @@ private fun AboutHongqiDialog(
                     )
                 }
                 Column {
-                    Text("红旗车联", color = p.textPrimary, fontWeight = FontWeight.Bold)
+                    Text("红旗车联 v$versionName", color = p.textPrimary, fontWeight = FontWeight.Bold, fontFamily = LavenderSans)
                     Text(
                         text = if (isHs5SosCapable) "HS5 无线 CarPlay 尊享版 ($firmwareLabel)" else "无线 CarPlay 尊享版",
                         color = p.accent,
                         fontSize = 12.sp,
+                        fontFamily = LavenderSans,
                     )
                 }
             }
@@ -2584,9 +2665,361 @@ private fun AboutHongqiDialog(
                 )
             }
         },
+        dismissButton = {
+            TextButton(onClick = onCheckUpdate) {
+                Text("检查在线更新", color = p.textPrimary, fontWeight = FontWeight.SemiBold, fontFamily = LavenderSans)
+            }
+        },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("关闭", color = p.accent, fontWeight = FontWeight.Bold)
+                Text("关闭", color = p.accent, fontWeight = FontWeight.Bold, fontFamily = LavenderSans)
+            }
+        },
+    )
+}
+
+private sealed interface UpdateUiState {
+    data object Checking : UpdateUiState
+    data class UpToDate(val currentVersion: String, val latestVersion: String) : UpdateUiState
+    data class Available(val currentVersion: String, val release: GitHubAppUpdater.ReleaseInfo) : UpdateUiState
+    data class Downloading(
+        val release: GitHubAppUpdater.ReleaseInfo,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+        val sourceLabel: String,
+    ) : UpdateUiState
+    data class ReadyToInstall(
+        val release: GitHubAppUpdater.ReleaseInfo,
+        val apkFile: File,
+        val sha256Verified: Boolean,
+        val needsUnknownSources: Boolean,
+    ) : UpdateUiState
+    data class Error(val message: String) : UpdateUiState
+}
+
+@Composable
+private fun AppUpdateDialog(
+    p: SettingsPalette,
+    badgeBmp: ImageBitmap?,
+    onDismiss: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val installedVersion = remember(ctx) { GitHubAppUpdater.getInstalledVersionName(ctx) }
+    var state by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Checking) }
+    val cancelFlag = remember { AtomicBoolean(false) }
+
+    fun triggerCheck() {
+        cancelFlag.set(false)
+        state = UpdateUiState.Checking
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                GitHubAppUpdater.checkLatestUpdate(ctx)
+            }
+            if (cancelFlag.get()) return@launch
+            state = when (result) {
+                is GitHubAppUpdater.CheckResult.UpdateAvailable ->
+                    UpdateUiState.Available(result.currentVersion, result.release)
+                is GitHubAppUpdater.CheckResult.UpToDate ->
+                    UpdateUiState.UpToDate(result.currentVersion, result.latestVersion)
+                is GitHubAppUpdater.CheckResult.Error ->
+                    UpdateUiState.Error(result.message)
+            }
+        }
+    }
+
+    fun triggerInstall(release: GitHubAppUpdater.ReleaseInfo, apkFile: File, verified: Boolean) {
+        when (GitHubAppUpdater.installApk(ctx, apkFile)) {
+            GitHubAppUpdater.InstallLaunchResult.LAUNCHED -> {
+                state = UpdateUiState.ReadyToInstall(release, apkFile, verified, needsUnknownSources = false)
+            }
+            GitHubAppUpdater.InstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                state = UpdateUiState.ReadyToInstall(release, apkFile, verified, needsUnknownSources = true)
+            }
+            GitHubAppUpdater.InstallLaunchResult.FAILED -> {
+                state = UpdateUiState.Error("无法调起系统安装器，请检查安装包或车机存储空间")
+            }
+        }
+    }
+
+    fun triggerDownload(release: GitHubAppUpdater.ReleaseInfo) {
+        cancelFlag.set(false)
+        state = UpdateUiState.Downloading(release, 0L, release.apkSizeBytes, "正在选择最快线路…")
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                GitHubAppUpdater.downloadUpdateApk(
+                    context = ctx,
+                    release = release,
+                    onProgress = { downloaded, total, sourceLabel ->
+                        scope.launch {
+                            if (!cancelFlag.get()) {
+                                state = UpdateUiState.Downloading(release, downloaded, total, sourceLabel)
+                            }
+                        }
+                    },
+                    isCancelled = { cancelFlag.get() },
+                )
+            }
+            if (cancelFlag.get()) return@launch
+            when (result) {
+                is GitHubAppUpdater.DownloadResult.Success -> {
+                    triggerInstall(release, result.apkFile, result.sha256Verified)
+                }
+                GitHubAppUpdater.DownloadResult.Cancelled -> {
+                    state = UpdateUiState.Available(installedVersion, release)
+                }
+                is GitHubAppUpdater.DownloadResult.Error -> {
+                    state = UpdateUiState.Error(result.message)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { triggerCheck() }
+    DisposableEffect(Unit) {
+        onDispose { cancelFlag.set(true) }
+    }
+
+    AlertDialog(
+        onDismissRequest = {
+            cancelFlag.set(true)
+            onDismiss()
+        },
+        containerColor = p.bgCard,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (badgeBmp != null) {
+                    Image(
+                        bitmap = badgeBmp,
+                        contentDescription = null,
+                        modifier = Modifier.size(30.dp),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
+                Column {
+                    Text(
+                        text = "红旗车联 · 在线更新",
+                        color = p.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = LavenderSans,
+                    )
+                    Text(
+                        text = "当前版本 v$installedVersion · GitHub Releases",
+                        color = p.textMuted,
+                        fontSize = 12.sp,
+                        fontFamily = LavenderSans,
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                when (val s = state) {
+                    UpdateUiState.Checking -> {
+                        Text(
+                            text = "正在连接 GitHub 检查最新版本…",
+                            color = p.textSecondary,
+                            fontSize = 13.5.sp,
+                            fontFamily = LavenderSans,
+                        )
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                            color = p.accent,
+                            trackColor = p.border,
+                        )
+                    }
+                    is UpdateUiState.UpToDate -> {
+                        Text(
+                            text = "当前已是最新版本（v${s.currentVersion}），无需更新。",
+                            color = p.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = LavenderSans,
+                        )
+                        Text(
+                            text = "最新线上版本：v${s.latestVersion}",
+                            color = p.textMuted,
+                            fontSize = 12.5.sp,
+                            fontFamily = LavenderSans,
+                        )
+                    }
+                    is UpdateUiState.Available -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "发现新版本 v${s.release.versionName}",
+                                color = p.accent,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = LavenderSans,
+                            )
+                            SmallTagBadge(p = p, text = GitHubAppUpdater.formatBytes(s.release.apkSizeBytes))
+                        }
+                        if (s.release.body.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(140.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(p.bgCardAlt)
+                                    .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                                    .padding(10.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                Text(
+                                    text = s.release.body,
+                                    color = p.textSecondary,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp,
+                                    fontFamily = LavenderSans,
+                                )
+                            }
+                        }
+                        Text(
+                            text = "覆盖安装保留原有车机设置与配对信息，下载完成后将自动校验 SHA-256。",
+                            color = p.textMuted,
+                            fontSize = 12.sp,
+                            fontFamily = LavenderSans,
+                        )
+                    }
+                    is UpdateUiState.Downloading -> {
+                        val fraction = if (s.totalBytes > 0L) {
+                            (s.downloadedBytes.toFloat() / s.totalBytes.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val pct = (fraction * 100f).toInt()
+                        Text(
+                            text = "正在下载 v${s.release.versionName}（$pct%）",
+                            color = p.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = LavenderSans,
+                        )
+                        if (s.totalBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = { fraction },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                color = p.accent,
+                                trackColor = p.border,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                color = p.accent,
+                                trackColor = p.border,
+                            )
+                        }
+                        Text(
+                            text = "${GitHubAppUpdater.formatBytes(s.downloadedBytes)} / ${GitHubAppUpdater.formatBytes(s.totalBytes)} · ${s.sourceLabel}",
+                            color = p.textMuted,
+                            fontSize = 12.sp,
+                            fontFamily = LavenderSans,
+                        )
+                    }
+                    is UpdateUiState.ReadyToInstall -> {
+                        Text(
+                            text = if (s.sha256Verified) {
+                                "v${s.release.versionName} 安装包已下载并通过 SHA-256 完整性校验。"
+                            } else {
+                                "v${s.release.versionName} 安装包已下载就绪。"
+                            },
+                            color = p.textPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = LavenderSans,
+                        )
+                        Text(
+                            text = if (s.needsUnknownSources) {
+                                "车机尚未授予「安装未知来源应用」权限，请先点击「去授权」开启开关，返回后再点「立即安装」。"
+                            } else {
+                                "如未弹出系统安装界面，请点击下方「立即安装」。"
+                            },
+                            color = if (s.needsUnknownSources) p.accent else p.textMuted,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            fontFamily = LavenderSans,
+                        )
+                    }
+                    is UpdateUiState.Error -> {
+                        Text(
+                            text = s.message,
+                            color = p.accent,
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp,
+                            fontFamily = LavenderSans,
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            when (val s = state) {
+                is UpdateUiState.Downloading -> {
+                    TextButton(
+                        onClick = {
+                            cancelFlag.set(true)
+                            state = UpdateUiState.Available(installedVersion, s.release)
+                        },
+                    ) {
+                        Text("取消下载", color = p.textSecondary, fontFamily = LavenderSans)
+                    }
+                }
+                else -> {
+                    TextButton(
+                        onClick = {
+                            cancelFlag.set(true)
+                            onDismiss()
+                        },
+                    ) {
+                        Text("关闭", color = p.textSecondary, fontFamily = LavenderSans)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when (val s = state) {
+                UpdateUiState.Checking -> Unit
+                is UpdateUiState.UpToDate -> {
+                    TextButton(onClick = { triggerCheck() }) {
+                        Text("重新检查", color = p.accent, fontWeight = FontWeight.Bold, fontFamily = LavenderSans)
+                    }
+                }
+                is UpdateUiState.Available -> {
+                    TextButton(onClick = { triggerDownload(s.release) }) {
+                        Text("立即下载更新", color = p.accent, fontWeight = FontWeight.Bold, fontFamily = LavenderSans)
+                    }
+                }
+                is UpdateUiState.Downloading -> Unit
+                is UpdateUiState.ReadyToInstall -> {
+                    if (s.needsUnknownSources) {
+                        TextButton(
+                            onClick = {
+                                GitHubAppUpdater.openUnknownSourcesSettings(ctx)
+                                state = s.copy(needsUnknownSources = false)
+                            },
+                        ) {
+                            Text("去授权", color = p.accent, fontWeight = FontWeight.Bold, fontFamily = LavenderSans)
+                        }
+                    } else {
+                        TextButton(onClick = { triggerInstall(s.release, s.apkFile, s.sha256Verified) }) {
+                            Text("立即安装", color = p.accent, fontWeight = FontWeight.Bold, fontFamily = LavenderSans)
+                        }
+                    }
+                }
+                is UpdateUiState.Error -> {
+                    TextButton(onClick = { triggerCheck() }) {
+                        Text("重试", color = p.accent, fontWeight = FontWeight.Bold, fontFamily = LavenderSans)
+                    }
+                }
             }
         },
     )

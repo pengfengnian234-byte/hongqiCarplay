@@ -364,7 +364,17 @@ class AndroidMediaSink(
             microphoneUplinks.remove(type, existing)
             existing.close()
         }
-        val uplink = MicrophoneUplink(context, config, microphoneGainPercent)
+        var uplinkRef: MicrophoneUplink? = null
+        val uplink = MicrophoneUplink(
+            context = context,
+            config = config,
+            microphoneGainPercent = microphoneGainPercent,
+            onReleased = {
+                uplinkRef?.let { microphoneUplinks.remove(type, it) }
+                reacquireMediaFocus("microphone released type=$type")
+            },
+        )
+        uplinkRef = uplink
         microphoneUplinks[type] = uplink
         if (!uplink.start()) microphoneUplinks.remove(type, uplink)
     }
@@ -437,6 +447,7 @@ class AndroidMediaSink(
             mediaTap,
             audioFocusEnabled = ::effectiveAudioFocusEnabled,
             initialDucked = { audioFocus?.isDucked() == true },
+            canReacquireMediaFocus = { !blocksMediaRestore() },
             onNavIdleRelease = {
                 reacquireMediaFocus("navigation/voice idle type=$type")
             },
@@ -1162,6 +1173,21 @@ internal object AudioFocusGate {
         AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> State(focusLost = false, ducked = true, resumePlayback = false)
         else -> State(focusLost = false, ducked = false, resumePlayback = false)
     }
+
+    /**
+     * 媒体流在丢失焦点后收到新 PCM 时是否应发起节流重申：
+     * 仅媒体通道、当前无活跃语音/导航/麦克风抢占、且距上次重申已过 [retryIntervalMs] 时返回 true，
+     * 用于兜底微信通话/语音结束后车机未补发 GAIN 回调或首次重申竞态失败导致的永久静音。
+     */
+    fun shouldRetryMediaFocusOnPcm(
+        isMediaChannel: Boolean,
+        canReacquire: Boolean,
+        nowMs: Long,
+        lastRetryMs: Long,
+        retryIntervalMs: Long = MEDIA_FOCUS_RETRY_INTERVAL_MS,
+    ): Boolean = isMediaChannel && canReacquire && (lastRetryMs == 0L || nowMs - lastRetryMs >= retryIntervalMs)
+
+    const val MEDIA_FOCUS_RETRY_INTERVAL_MS = 1_500L
 }
 
 /** Decodes AAC-LC/Opus to PCM and plays it, or plays wired LPCM directly. */
@@ -1175,6 +1201,7 @@ private class AudioRenderer(
     private val mediaTap: MediaTap?,
     private val audioFocusEnabled: () -> Boolean = { true },
     private val initialDucked: () -> Boolean = { false },
+    private val canReacquireMediaFocus: () -> Boolean = { true },
     private val onNavIdleRelease: () -> Unit = {},
     private val onRendererExhausted: (Throwable) -> Unit = {},
 ) : Closeable {
@@ -1197,6 +1224,7 @@ private class AudioRenderer(
     private val focusGranted = java.util.concurrent.atomic.AtomicBoolean(true)
     @Volatile private var firstLpcmInvalidLogged = false
     @Volatile private var lastFocusDropLogAtMs = 0L
+    @Volatile private var lastMediaFocusRetryAtMs = 0L
     @Volatile private var focusDucked = false
     private var streamFocusRequest: AudioFocusRequest? = null
     private val focusLock = Any()
@@ -1319,6 +1347,7 @@ private class AudioRenderer(
                 val gen = focusRequestGen.incrementAndGet()
                 AudioFocusRequest.Builder(policy.focusGain)
                     .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(true)
                     .setWillPauseWhenDucked(false)
                     .setOnAudioFocusChangeListener({ change ->
                         onStreamFocusChange(gen, change)
@@ -1335,6 +1364,11 @@ private class AudioRenderer(
             if (allow) {
                 focusDucked = false
                 applyDuckState(false)
+                if (track != null && !playbackStarted) {
+                    prebufferBytes = 0
+                    rebuffering = true
+                    rebufferStartNs = System.nanoTime()
+                }
             }
             Log.i(
                 TAG,
@@ -1876,11 +1910,23 @@ private class AudioRenderer(
         // 参照实现 el.java:452-455 `F()`：唯一的门控点，仅 `!j1` 时 return。handle() 不再重复判定。
         if (AudioFocusGate.shouldDropPcm(audioFocusEnabled(), !focusGranted.get())) {
             val nowMs = android.os.SystemClock.elapsedRealtime()
-            if (nowMs - lastFocusDropLogAtMs > 3000L) {
-                lastFocusDropLogAtMs = nowMs
-                Log.i(TAG, "audio focus lost; dropping PCM type=${format.payloadType} channel=$mappedChannelName")
+            if (AudioFocusGate.shouldRetryMediaFocusOnPcm(
+                    isMediaChannel = isMediaChannel(),
+                    canReacquire = canReacquireMediaFocus(),
+                    nowMs = nowMs,
+                    lastRetryMs = lastMediaFocusRetryAtMs,
+                )
+            ) {
+                lastMediaFocusRetryAtMs = nowMs
+                requestStreamAudioFocus("media pcm resumed")
             }
-            return
+            if (AudioFocusGate.shouldDropPcm(audioFocusEnabled(), !focusGranted.get())) {
+                if (nowMs - lastFocusDropLogAtMs > 3000L) {
+                    lastFocusDropLogAtMs = nowMs
+                    Log.i(TAG, "audio focus lost; dropping PCM type=${format.payloadType} channel=$mappedChannelName")
+                }
+                return
+            }
         }
         var currentTrack = track ?: return
         if (!firstPcmLogged && length > 0) {
