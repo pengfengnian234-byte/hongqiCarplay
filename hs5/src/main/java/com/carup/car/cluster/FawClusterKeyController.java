@@ -188,16 +188,12 @@ public final class FawClusterKeyController {
         }
     }
 
-    /** 3110 车机 CarPlay 连接期间常驻绑定 HVCtrlService，确保切歌 / Siri / 通话方控生效。 */
+    /** 3110 车机 CarPlay 页面存活期间预绑定 HVCtrlService，确保切歌 / Siri / 通话方控就绪。
+     *  语音焦点拦截（HqViewFocusHold）改由 CarPlay 真正收到主屏 110 流时才申请，未连上时不误拦「Hi，红旗」。 */
     public static synchronized void startForCarPlay(Context ctx) {
         carPlayActive = true;
         start(ctx);
         registerVoiceReceiver(ctx);
-        // 商家在语音键广播（普通广播，无法截断）之外不做别的，原车语音助手会和 Siri 一起被唤醒。
-        // 这里补上原车自己的机制：会话期间占住 ACTIVE 视图焦点，语音助手据此忽略语音键
-        // （见 HqViewFocusHold 的固件依据，商家 qinggan WakeUpDisCheck 的 ignore 规则）。
-        // 失败只打日志；hs5_ultra_v2/oem_voice_key_guard 可关。
-        try { HqViewFocusHold.acquire(ctx); } catch (Throwable ignored) {}
     }
 
     public static synchronized void stopForCarPlay() {

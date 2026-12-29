@@ -56,6 +56,9 @@ public final class HqViewFocusHold {
     static final String LEGACY_VIEW_FOCUS_TYPE_ACTIVE = "11";
 
     private static final long BIND_LATCH_MS = 3000L;
+    /** 幂等门控：避免 110 流停 / releaseSessionState / onDestroy 连续触发重复 Binder 线程。 */
+    private static final java.util.concurrent.atomic.AtomicBoolean HELD =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private HqViewFocusHold() {
     }
@@ -74,18 +77,38 @@ public final class HqViewFocusHold {
         }
     }
 
-    /** CarPlay 会话开始：请求 ACTIVE 视图焦点（异步，失败只打日志）。 */
+    /** CarPlay 主屏流就绪：请求 PARK_ASSIST("17") 视图焦点（幂等、异步，失败只打日志）。 */
     public static void acquire(final Context ctx) {
         if (ctx != null && !isEnabled(ctx)) {
             Log.i(TAG, "oem_voice_key_guard is off; OEM assistant will also wake on the voice key");
             return;
         }
+        if (!HELD.compareAndSet(false, true)) {
+            return;
+        }
         apply(ctx, true);
     }
 
-    /** CarPlay 会话结束：释放 ACTIVE 视图焦点（异步，失败只打日志）。 */
+    /** CarPlay 主屏流中断 / 会话结束 / 退出：归还视图焦点（幂等、异步，失败只打日志）。 */
     public static void release(final Context ctx) {
+        if (!HELD.compareAndSet(true, false)) {
+            return;
+        }
         apply(ctx, false);
+    }
+
+    /** 进程冷启动清理：无条件释放上一进程崩溃/强杀可能残留的 "17" 与旧版 "11" 视图焦点。 */
+    public static void releaseOnStartup(final Context ctx) {
+        HELD.set(false);
+        apply(ctx, false);
+    }
+
+    static boolean isHeldForTest() {
+        return HELD.get();
+    }
+
+    static void resetForTest() {
+        HELD.set(false);
     }
 
     static void apply(final Context ctx, final boolean request) {

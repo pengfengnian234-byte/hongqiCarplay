@@ -1154,6 +1154,8 @@ class CarPlayHostActivity : ComponentActivity() {
             Hs5SessionState.setSessionActive(false)
             runCatching { com.carup.car.panel.CarUpReturnBall.refreshSessionIndicator() }
             Hs5SessionState.setWiredActive(false)
+            runCatching { com.carup.car.cluster.HqViewFocusHold.release(appCtxForShutdown) }
+            runCatching { Hs5VehicleLifecycleGuard.reEnableBtForWireless(appCtxForShutdown, "background-shutdown") }
             runCatching { UltraEapBridge.onConnectionStop() }
             runCatching { UltraClusterWindow.hide() }
             val t = Thread({
@@ -4134,12 +4136,15 @@ class CarPlayHostActivity : ComponentActivity() {
                     runCatching { UltraEapBridge.onConnectionStart(applicationContext) }
                     hs5UltraSessionActive = UltraClusterGate.isSessionUltra()
                     hs5UltraNegotiatedRounds = UltraClusterGate.negotiatedRounds(this@CarPlayHostActivity)
-                    // 参照实现 b00.java:57-67：会话稳定 10 秒后关蓝牙只看 bt_auto_toggle_v1，有线、无线一样。
-                    // 有线另保留 v2 自有的 AudioProfileSuppressor（A2DP / HFP 抑制）。
+                    // 方案 A：有线模式仍由 AudioProfileSuppressor 抑制 A2DP/HFP；
+                    // 无线/自动模式不再在 RECORD 阶段盲等 10 秒，统一在收到 110 主屏流时 0 延迟立刻关蓝牙并启用语音焦点拦截。
                     if (!wirelessEnabled) {
                         AudioProfileSuppressor.onAirPlaySessionActive(applicationContext)
                     }
-                    Hs5VehicleLifecycleGuard.onAirPlaySessionActive(applicationContext)
+                    if (SCREEN_TYPE_MAIN in activeScreenStreamTypes) {
+                        runCatching { Hs5VehicleLifecycleGuard.onMainStreamActive(applicationContext) }
+                        runCatching { com.carup.car.cluster.HqViewFocusHold.acquire(applicationContext) }
+                    }
                     // 参照实现 f00 的 ia.G0(host)——换会话后麦克风音量测试不再继续跑
                     runCatching { stopMicrophoneGainTest() }
                     // 会话激活只发初始日夜，不微触地图
@@ -4306,6 +4311,9 @@ class CarPlayHostActivity : ComponentActivity() {
             hadLivePicture = true
             userLeftReconnectToHome = false
             reconnectAttemptCount = 0
+            Hs5SessionState.setSessionActive(true)
+            runCatching { Hs5VehicleLifecycleGuard.onMainStreamActive(applicationContext) }
+            runCatching { com.carup.car.cluster.HqViewFocusHold.acquire(applicationContext) }
         }
         timelineRevision++
         snapshot.sink.setMediaMetricsMonitor(mediaMetricsMonitor)
@@ -4982,9 +4990,11 @@ class CarPlayHostActivity : ComponentActivity() {
         Hs5SessionState.setSessionActive(false)
         runCatching { com.carup.car.panel.CarUpReturnBall.refreshSessionIndicator() }
         Hs5SessionState.setWiredActive(false)
+        runCatching { com.carup.car.cluster.HqViewFocusHold.release(applicationContext) }
+        runCatching { Hs5VehicleLifecycleGuard.cancelBtDisablePending() }
         runCatching { FawHudCallBridge.onSessionReset() }
         runCatching { com.carup.car.wireless.AudioProfileSuppressor.resetSessionState() }
-        if (btReason != null && wirelessEnabled) {
+        if (btReason != null) {
             Hs5VehicleLifecycleGuard.reEnableBtForWireless(applicationContext, btReason)
         }
         runCatching { UltraEapBridge.onConnectionStop() }
@@ -5348,6 +5358,10 @@ class CarPlayHostActivity : ComponentActivity() {
                 VehicleProfileRepository(this).save(VehicleProfileRepository.Selection(vehicleProfileJson, vehicleProfileSource))
             }
         }
+        runCatching { com.carup.car.cluster.HqViewFocusHold.release(applicationContext) }
+        runCatching {
+            Hs5VehicleLifecycleGuard.reEnableBtForWireless(applicationContext, "exit-application")
+        }
         runCatching {
             com.carup.car.wireless.CarBtAudioRoleGuard.restorePriorities(
                 applicationContext,
@@ -5671,6 +5685,14 @@ class CarPlayHostActivity : ComponentActivity() {
             )
             if (active && type == SCREEN_TYPE_MAIN) {
                 activeDisplaySize?.let { size -> appendLog(HostStreamStateLog.mainConnected(size.width, size.height)) }
+                // 收到 110 主屏流即代表无线/有线投屏已完全建链出画：
+                // 0 延迟立刻关蓝牙（非显式有线）并占住 "17" 语音焦点屏蔽「Hi，红旗」，消除 10 秒风险窗口且未连上不误拦。
+                if (Hs5SessionState.isSessionActive()) {
+                    runCatching { Hs5VehicleLifecycleGuard.onMainStreamActive(applicationContext) }
+                }
+                runCatching { com.carup.car.cluster.HqViewFocusHold.acquire(applicationContext) }
+            } else if (!active && type == SCREEN_TYPE_MAIN) {
+                runCatching { com.carup.car.cluster.HqViewFocusHold.release(applicationContext) }
             }
             if (!active && type == SCREEN_TYPE_ALT) {
                 // 参照实现 xz.java:74-84：Ultra 会话且主屏流还在时清路线并保持仪表覆盖层，否则隐藏。

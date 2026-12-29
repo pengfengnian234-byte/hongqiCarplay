@@ -541,16 +541,9 @@ public final class Hs5DevicePolicy {
     }
 
     public static boolean isBtAutoToggleEnabled(Context ctx) {
-        Context c = ctx != null ? ctx.getApplicationContext() : appCtx;
-        if (c == null) {
-            return true;
-        }
-        try {
-            return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .getBoolean(KEY_BT_AUTO_TOGGLE, true);
-        } catch (Throwable ignored) {
-            return true;
-        }
+        // 方案 A：全自动生效（出画即刻关蓝牙/拦截原车 HFP/A2DP 抢占，断链/退出自动恢复），
+        // 忽略旧版可能留存的 false 偏好，避免误关导致来电抢屏或媒体无声。
+        return true;
     }
 
     public static void setBtAutoToggleEnabled(Context ctx, boolean enabled) {

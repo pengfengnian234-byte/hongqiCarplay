@@ -71,8 +71,8 @@ public final class CarUpApplication extends Application {
         // 「本次实验会话有效，退出 App 后停止」从进程启动算起；v2 的退出复位在 CarPlayHostActivity.onDestroy。
         com.carup.car.keepalive.KeepAliveBoot.onProcessStart(this);
         // 进程刚起来时不可能有存活的 CarPlay 会话：把上一个进程意外退出时可能残留的
-        // ACTIVE 视图焦点归还给原车（否则原车语音助手会一直不响应方向盘语音键）。
-        try { com.carup.car.cluster.HqViewFocusHold.release(this); } catch (Throwable ignored) {}
+        // 视图焦点（"17" 及旧版 "11"）无条件归还给原车（否则原车语音助手会一直不响应方向盘语音键）。
+        try { com.carup.car.cluster.HqViewFocusHold.releaseOnStartup(this); } catch (Throwable ignored) {}
         // 参照实现 IntegrityApplication.onCreate 末尾（IntegrityApplication.java:42）：应用初始化完成
         com.carup.car.cluster.LaunchTiming.point(this, "应用初始化完成");
         trackFirstFrame();

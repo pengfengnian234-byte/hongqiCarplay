@@ -673,7 +673,12 @@ public final class Hs5VehicleLifecycleGuard {
         return btDisabledByGuard && c != null && isBtAutoToggleEnabled(c) && Hs5SessionState.isSessionActive();
     }
 
-    public static void onAirPlaySessionActive(Context ctx) {
+    /**
+     * 收到 CarPlay 主屏视频流（110 流活跃）时 0 延迟立刻生效：
+     * 无线/自动模式下此时 Wi-Fi 投屏已完全接管，蓝牙 RFCOMM 使命彻底结束，立即关闭整机蓝牙
+     * 消除原先 10 秒倒计时的抢占窗口；显式有线模式仍不关整机蓝牙（只靠 CarBtAudioRoleGuard 断 HFP/A2DP）。
+     */
+    public static void onMainStreamActive(Context ctx) {
         if (ctx != null) {
             appCtx = ctx.getApplicationContext();
         }
@@ -681,24 +686,32 @@ public final class Hs5VehicleLifecycleGuard {
         if (c == null || !isBtAutoToggleEnabled(c)) {
             return;
         }
-        // 参照实现 b00.java:57-67 —— 到达「无线 CarPlay 已激活」(l30) 时 h2 = true，
-        // 任务没在排（f2 == null）才排一次 10 秒，不重新计时（v2 原先每次激活都重排）。
-        if (BT_STABILIZE.arm(true)) {
-            MAIN.removeCallbacks(BT_STABILIZE_DISABLE_TASK);
-            MAIN.postDelayed(BT_STABILIZE_DISABLE_TASK, BT_DISABLE_DELAY_MS);
+        if (!Hs5SessionState.hasSession() || !Hs5SessionState.isSessionActive()) {
+            return;
+        }
+        cancelBtStabilize();
+        disableBtIfOn(c, "carplay-main-stream-active");
+    }
+
+    /** 兼容入口：不再在 RECORD 阶段启动 10 秒盲等，统一等 110 主屏流实际就绪由 {@link #onMainStreamActive} 立刻关闭蓝牙。 */
+    public static void onAirPlaySessionActive(Context ctx) {
+        if (ctx != null) {
+            appCtx = ctx.getApplicationContext();
         }
     }
 
-    /**
-     * 参照实现在「CarPlay 控制运行中」(d30) 也走同一段排期（b00.java:57-67 对 d30 / l30 是同一分支），
-     * 所以是从控制通道跑起来起算 10 秒。v2 的控制通道状态在 :common，这里不直接读：这个入口留给宿主在控制通道跑起来时调用
-     * 接线前的净效果是只从 AirPlay 会话激活起算，比参照实现晚一个握手过程。
-     */
+    /** 兼容入口：不再在控制通道刚建链时盲等 10 秒（避免慢握手期间误掐蓝牙），统一由 {@link #onMainStreamActive} 触发。 */
     public static void onControlChannelRunning(Context ctx) {
-        onAirPlaySessionActive(ctx);
+        if (ctx != null) {
+            appCtx = ctx.getApplicationContext();
+        }
     }
 
-    /** 取消排着的 10 秒关蓝牙任务（参照实现 o34.w、X() 里 removeCallbacks(f2)）。 */
+    public static void cancelBtDisablePending() {
+        cancelBtStabilize();
+    }
+
+    /** 取消排着的关蓝牙任务（参照实现 o34.w、X() 里 removeCallbacks(f2)）。 */
     private static void cancelBtStabilize() {
         MAIN.removeCallbacks(BT_STABILIZE_DISABLE_TASK);
         BT_STABILIZE.cancel();
@@ -710,6 +723,7 @@ public final class Hs5VehicleLifecycleGuard {
             return;
         }
         btDisabledByGuard = false;
+        lastBtDisableMs = 0L;
         enableBtIfOff(c, reason);
     }
 
@@ -720,19 +734,14 @@ public final class Hs5VehicleLifecycleGuard {
     }
 
     /**
-     * 关蓝牙侧使能。参照实现 b00.java:57-67、yz.java:99-121：会话稳定 10 秒后关蓝牙只看偏好 bt_auto_toggle_v1，
-     * 与连接方式无关（有线、无线一样）。自动模式下 v2 一直是这样，与参照实现一致。
-     *
-     * v2 自有的显式「有线」模式保持改前行为（不关蓝牙，用 AudioProfileSuppressor 抑制 A2DP / HFP）：该模式下宿主被关掉后
-     * 保活探测已停轮询、也不会把宿主重新拉起，关掉的蓝牙没有可靠的恢复入口（所以这一模式下不做上面的关蓝牙处理）。
-     * 恢复蓝牙的使能侧（参照实现 :2321，仅无线）仍由 enableBtIfOff() 自己区分。
+     * 关蓝牙侧使能（方案 A：无线/自动模式默认全自动生效，忽略旧版可能留存的 false 偏好）。
+     * 显式「有线」模式不关整机蓝牙（该模式下拔线后无蓝牙重连恢复入口，仅通过 CarBtAudioRoleGuard 拦截对端 HFP/A2DP）。
      */
     public static boolean isBtAutoToggleEnabled(Context ctx) {
         if (ctx == null) {
             return true;
         }
-        return shouldAutoDisableBtOnSession(
-                Hs5DevicePolicy.readTransportMode(ctx), readBtAutoTogglePref(ctx));
+        return shouldAutoDisableBtOnSession(Hs5DevicePolicy.readTransportMode(ctx), true);
     }
 
     static boolean shouldAutoDisableBtOnSession(String transportMode, boolean btAutoTogglePref) {
@@ -981,6 +990,10 @@ public final class Hs5VehicleLifecycleGuard {
                 IncidentArchiveManager.CAT_CONNECTION,
                 "power off suspend (" + reason + ") level=" + suspendLevel);
         cancelBtStabilize();
+        try {
+            HqViewFocusHold.release(appCtx);
+        } catch (Throwable ignored) {
+        }
         Activity act = hostRef != null ? hostRef.get() : null;
         if ((act != null && !act.isFinishing()) || Hs5SessionState.hasSession()) {
             resumeCarPlayOnWake = true;
@@ -1083,6 +1096,7 @@ public final class Hs5VehicleLifecycleGuard {
                 Hs5DevicePolicy.detectUsbIphone(ctx) != null)) {
             return;
         }
+        lastBtDisableMs = 0L;
         try {
             BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
             if (adapter == null || adapter.isEnabled()) return;

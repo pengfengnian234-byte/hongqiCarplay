@@ -793,13 +793,7 @@ fun HongqiSettingsScreen(
                         checked = keepAliveEnabled,
                         onCheckedChange = onToggleKeepAlive,
                     )
-                    SettingSwitchRow(
-                        p = p,
-                        title = "CarPlay 稳定后自动关蓝牙",
-                        subtitle = "连接前即拦截原车蓝牙电话/音乐抢占，稳定 10 秒后自动关蓝牙；退出或关闭时自动恢复，媒体和通话都走 CarPlay",
-                        checked = btAutoToggle,
-                        onCheckedChange = onToggleBtAutoToggle,
-                    )
+                    // 蓝牙防抢占与出画即关蓝牙改为全自动触发（不再暴露手动开关，避免误关导致来电抢屏/无声）。
                     SimpleChoiceRow(
                         p = p,
                         title = "息屏断连宽限时长",
