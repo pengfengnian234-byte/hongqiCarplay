@@ -248,9 +248,7 @@ public final class CarUpKeepAliveService extends Service {
         return null;
     }
 
-    @Override
-    public void onCreate() {
-        super.onCreate();
+    private boolean ensureForegroundNotification() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null && Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(new NotificationChannel(
@@ -290,7 +288,13 @@ public final class CarUpKeepAliveService extends Service {
                 }
             }
         }
-        if (!fgStarted && Build.VERSION.SDK_INT >= 34) {
+        return fgStarted;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        if (!ensureForegroundNotification() && Build.VERSION.SDK_INT >= 34) {
             stopSelf();
             return;
         }
@@ -315,6 +319,12 @@ public final class CarUpKeepAliveService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // Android 12+/14+ 要求每次 startForegroundService() 到达 onStartCommand() 都必须调用一次 startForeground()，
+        // 即使服务已存活（未重新走 onCreate）否则 10 秒后会抛 ForegroundServiceDidNotStartInTimeException 闪退。
+        if (!ensureForegroundNotification() && Build.VERSION.SDK_INT >= 34) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         // 宿主又来启动服务 = 宿主活着：退出应用时置的停轮询标志作废（stopService 与随后的 start 在主线程上先后到达时服务实例不换）。
         pollersHalted = false;
         showPixelIfAllowed();

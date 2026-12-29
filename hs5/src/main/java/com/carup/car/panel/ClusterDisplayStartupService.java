@@ -56,9 +56,7 @@ public final class ClusterDisplayStartupService extends Service {
         return null;
     }
 
-    @Override
-    public void onCreate() {
-        super.onCreate();
+    private boolean ensureForegroundNotification() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null && Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(new NotificationChannel(
@@ -90,7 +88,13 @@ public final class ClusterDisplayStartupService extends Service {
                 }
             }
         }
-        if (!fgStarted && Build.VERSION.SDK_INT >= 34) {
+        return fgStarted;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        if (!ensureForegroundNotification() && Build.VERSION.SDK_INT >= 34) {
             stopped = true;
             stopSelf();
         }
@@ -98,6 +102,11 @@ public final class ClusterDisplayStartupService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (!ensureForegroundNotification() && Build.VERSION.SDK_INT >= 34) {
+            stopped = true;
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (executor != null) {
             return START_NOT_STICKY;
         }

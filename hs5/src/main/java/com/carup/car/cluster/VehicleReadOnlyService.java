@@ -353,9 +353,7 @@ public final class VehicleReadOnlyService extends Service {
         return null;
     }
 
-    @Override
-    public void onCreate() {
-        super.onCreate();
+    private boolean ensureForegroundNotification() {
         try {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null && Build.VERSION.SDK_INT >= 26) {
@@ -375,8 +373,17 @@ public final class VehicleReadOnlyService extends Service {
             } else {
                 startForeground(NOTIF_ID, notif);
             }
+            return true;
         } catch (Throwable t) {
             Log.w(TAG, "startForeground skipped: " + t.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        if (!ensureForegroundNotification()) {
             stopSelf();
             return;
         }
@@ -430,6 +437,10 @@ public final class VehicleReadOnlyService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (!ensureForegroundNotification()) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         // Reference implementation cluster VehicleReadOnlyService.java:149-169 returns 2 (START_NOT_STICKY) on
         // every path (disabled / gated / enabled); the read-only service is never auto-restarted.
         if (!isEnabled(this)) {

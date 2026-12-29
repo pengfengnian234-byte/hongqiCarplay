@@ -39,10 +39,7 @@ public final class TurnAvmService extends Service {
         return null;
     }
 
-    @Override
-    public void onCreate() {
-        super.onCreate();
-        running = true;
+    private boolean ensureForegroundNotification() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null && Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(new NotificationChannel(
@@ -73,13 +70,24 @@ public final class TurnAvmService extends Service {
                 } catch (Throwable ignored) {}
             }
         }
-        if (!fgStarted && Build.VERSION.SDK_INT >= 34) {
+        return fgStarted;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        running = true;
+        if (!ensureForegroundNotification() && Build.VERSION.SDK_INT >= 34) {
             stopSelf();
         }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (!ensureForegroundNotification() && Build.VERSION.SDK_INT >= 34) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (intent == null && !isEnabled()) {
             stopSelf();
             return START_NOT_STICKY;

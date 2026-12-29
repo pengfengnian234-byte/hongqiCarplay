@@ -87,9 +87,7 @@ public final class AutoNaviLinkService extends Service {
         return null;
     }
 
-    @Override
-    public void onCreate() {
-        super.onCreate();
+    private boolean ensureForegroundNotification() {
         try {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null && android.os.Build.VERSION.SDK_INT >= 26) {
@@ -111,10 +109,19 @@ public final class AutoNaviLinkService extends Service {
             } else {
                 startForeground(6307, notif);
             }
+            return true;
         } catch (Throwable t) {
             // 前台服务起不来时主动退出，避免系统 5s 后
             // RemoteServiceException(startForegroundService 未 startForeground) 杀进程。
             Log.w(TAG, "startForeground skipped: " + t);
+            return false;
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        if (!ensureForegroundNotification()) {
             stopSelf();
             return;
         }
@@ -158,6 +165,10 @@ public final class AutoNaviLinkService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (!ensureForegroundNotification()) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         String action = intent == null ? "START" : String.valueOf(intent.getAction());
         if ("STOP".equals(action)) {
             if (lastShown) {

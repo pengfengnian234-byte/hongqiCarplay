@@ -53,9 +53,7 @@ public final class ClusterStartupRecoveryService extends Service {
         return null;
     }
 
-    @Override
-    public void onCreate() {
-        super.onCreate();
+    private boolean ensureForegroundNotification() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null && Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(new NotificationChannel(
@@ -87,7 +85,13 @@ public final class ClusterStartupRecoveryService extends Service {
                 }
             }
         }
-        if (!fgStarted && Build.VERSION.SDK_INT >= 34) {
+        return fgStarted;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        if (!ensureForegroundNotification() && Build.VERSION.SDK_INT >= 34) {
             record("后台恢复启动失败：Android 14 起前台服务类型受限，startForeground 被拒");
             stopped = true;
             stopSelf();
@@ -96,6 +100,12 @@ public final class ClusterStartupRecoveryService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (!ensureForegroundNotification() && Build.VERSION.SDK_INT >= 34) {
+            record("后台恢复启动失败：Android 14 起前台服务类型受限，startForeground 被拒");
+            stopped = true;
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (executor != null) {
             return stopped ? START_NOT_STICKY : START_STICKY;
         }
