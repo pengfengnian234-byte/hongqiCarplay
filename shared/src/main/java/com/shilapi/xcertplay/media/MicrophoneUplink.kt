@@ -576,6 +576,7 @@ internal class MicrophoneUplink(
                                 },
                             )
                             if (fallbackRec != null) {
+                                releaseHardwareEffects()
                                 runCatching { currentRecorder.stop() }
                                 runCatching { currentRecorder.release() }
                                 trackedRecorders.remove(currentRecorder)
@@ -723,11 +724,7 @@ internal class MicrophoneUplink(
         }
     }
 
-    /**
-     * [releaseRecordFocus] 为 false 时只释放本轮的录音器与编码器，保留 OEM 焦点请求：
-     * 参照实现 a.g() 在每轮结束时调用，al2.close()（放弃焦点）只在工作线程结束时调用（t61.java:178-183）。
-     */
-    private fun release(releaseRecordFocus: Boolean = true) {
+    private fun releaseHardwareEffects() {
         val aecFx = hardwareAec
         hardwareAec = null
         runCatching { aecFx?.release() }
@@ -735,6 +732,14 @@ internal class MicrophoneUplink(
         val nsFx = hardwareNs
         hardwareNs = null
         runCatching { nsFx?.release() }
+    }
+
+    /**
+     * [releaseRecordFocus] 为 false 时只释放本轮的录音器与编码器，保留 OEM 焦点请求：
+     * 参照实现 a.g() 在每轮结束时调用，al2.close()（放弃焦点）只在工作线程结束时调用（t61.java:178-183）。
+     */
+    private fun release(releaseRecordFocus: Boolean = true) {
+        releaseHardwareEffects()
 
         val currentRecorder = recorder
         recorder = null

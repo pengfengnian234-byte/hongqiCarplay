@@ -29,9 +29,17 @@ object GitHubAppUpdater {
     const val REPO_NAME = "hongqiCarplay"
     const val LATEST_RELEASE_API_URL =
         "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
+    const val UPDATE_MANIFEST_RAW_URL =
+        "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/main/update-manifest.json"
+    const val UPDATE_MANIFEST_JSDELIVR_URL =
+        "https://cdn.jsdelivr.net/gh/$REPO_OWNER/$REPO_NAME@main/update-manifest.json"
+    const val TRUSTED_RELEASE_DOWNLOAD_PREFIX =
+        "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/"
     const val RELEASES_PAGE_URL =
         "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
+    private const val METADATA_CONNECT_TIMEOUT_MS = 6_000
+    private const val METADATA_READ_TIMEOUT_MS = 10_000
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 20_000
     private const val MAX_REDIRECTS = 5
@@ -53,6 +61,7 @@ object GitHubAppUpdater {
     data class DownloadCandidate(
         val url: String,
         val label: String,
+        val isMirror: Boolean = false,
     )
 
     sealed interface CheckResult {
@@ -122,20 +131,52 @@ object GitHubAppUpdater {
         return if (isValidSha256Hex(hex)) hex.lowercase() else null
     }
 
+    fun isHttpsUrl(url: String): Boolean =
+        url.trim().startsWith("https://", ignoreCase = true)
+
+    fun isTrustedReleaseDownloadUrl(url: String): Boolean =
+        url.trim().startsWith(TRUSTED_RELEASE_DOWNLOAD_PREFIX, ignoreCase = false)
+
+    /**
+     * 检查更新元数据候选源：
+     * 1) GitHub 官方 API（直连可用时永远最新）
+     * 2) 国内镜像与 CDN 上的仓库静态清单 update-manifest.json（绕开国内直连超时与 60 次/小时匿名 API 限流）
+     * 3) GitHub Raw 官方静态清单兜底
+     */
+    fun buildMetadataCandidates(): List<DownloadCandidate> = listOf(
+        DownloadCandidate(LATEST_RELEASE_API_URL, "GitHub 官方接口", isMirror = false),
+        DownloadCandidate("https://gh-proxy.com/$UPDATE_MANIFEST_RAW_URL", "国内镜像清单 1", isMirror = true),
+        DownloadCandidate(UPDATE_MANIFEST_JSDELIVR_URL, "国内 CDN 清单", isMirror = true),
+        DownloadCandidate("https://ghfast.top/$UPDATE_MANIFEST_RAW_URL", "国内镜像清单 2", isMirror = true),
+        DownloadCandidate(UPDATE_MANIFEST_RAW_URL, "GitHub Raw 清单", isMirror = false),
+    )
+
     fun buildDownloadCandidates(directUrl: String): List<DownloadCandidate> {
         val trimmed = directUrl.trim()
         if (trimmed.isEmpty()) return emptyList()
         if (!trimmed.startsWith("https://github.com/")) {
-            return listOf(DownloadCandidate(trimmed, "直连"))
+            return listOf(DownloadCandidate(trimmed, "直连", isMirror = false))
         }
         return listOf(
-            DownloadCandidate("https://ghfast.top/$trimmed", "国内加速线路 1"),
-            DownloadCandidate("https://gh-proxy.com/$trimmed", "国内加速线路 2"),
-            DownloadCandidate(trimmed, "GitHub 官方直连"),
+            DownloadCandidate("https://gh-proxy.com/$trimmed", "国内加速线路 1", isMirror = true),
+            DownloadCandidate("https://ghfast.top/$trimmed", "国内加速线路 2", isMirror = true),
+            DownloadCandidate(trimmed, "GitHub 官方直连", isMirror = false),
         )
     }
 
-    /** 解析 GitHub `/releases/latest` 返回的 JSON，挑选最匹配的 APK 附件与校验摘要。 */
+    /**
+     * 安全门禁：仅当存在官方 SHA-256 摘要时才允许通过第三方加速镜像下载；
+     * 若缺失 SHA-256 摘要，自动过滤镜像线路，只允许官方 HTTPS 直连下载。
+     */
+    fun filterDownloadCandidatesForSha256(
+        candidates: List<DownloadCandidate>,
+        expectedSha256: String?,
+    ): List<DownloadCandidate> {
+        if (!expectedSha256.isNullOrBlank()) return candidates
+        return candidates.filterNot { it.isMirror }
+    }
+
+    /** 解析 GitHub `/releases/latest` 或仓库 `update-manifest.json` 返回的 JSON，挑选最匹配的 APK 附件与校验摘要。 */
     fun parseReleaseJson(json: String): ReleaseInfo? {
         val root = MinimalJson.parse(json) as? Map<*, *> ?: return null
         val tagName = (root["tag_name"] as? String)?.trim().orEmpty()
@@ -150,7 +191,7 @@ object GitHubAppUpdater {
             val map = item as? Map<*, *> ?: return@mapNotNull null
             val name = (map["name"] as? String)?.trim().orEmpty()
             val url = (map["browser_download_url"] as? String)?.trim().orEmpty()
-            if (!name.endsWith(".apk", ignoreCase = true) || url.isEmpty()) return@mapNotNull null
+            if (!name.endsWith(".apk", ignoreCase = true) || !isTrustedReleaseDownloadUrl(url)) return@mapNotNull null
             val size = (map["size"] as? Number)?.toLong() ?: 0L
             val digest = (map["digest"] as? String)?.trim()
             ApkAsset(name, url, size, digest)
@@ -175,22 +216,41 @@ object GitHubAppUpdater {
 
     fun checkLatestUpdate(context: Context): CheckResult {
         val currentVersion = getInstalledVersionName(context)
-        return try {
-            val responseJson = fetchText(LATEST_RELEASE_API_URL)
-            val info = parseReleaseJson(responseJson)
-                ?: return CheckResult.Error("未在最新版本中找到可安装的 APK 文件")
-            if (isNewerVersion(currentVersion, info.tagName)) {
-                CheckResult.UpdateAvailable(currentVersion, info)
-            } else {
-                CheckResult.UpToDate(currentVersion, info.versionName)
+        var lastError = "检查更新失败，请确认车机已联网"
+        for (candidate in buildMetadataCandidates()) {
+            try {
+                val accept = if (candidate.url.contains("api.github.com")) {
+                    "application/vnd.github+json"
+                } else {
+                    "application/json"
+                }
+                val responseJson = fetchText(
+                    urlString = candidate.url,
+                    accept = accept,
+                    connectTimeoutMs = METADATA_CONNECT_TIMEOUT_MS,
+                    readTimeoutMs = METADATA_READ_TIMEOUT_MS,
+                )
+                val info = parseReleaseJson(responseJson)
+                if (info == null) {
+                    Log.w(TAG, "checkLatestUpdate invalid manifest from ${candidate.label}")
+                    lastError = "未在最新版本中找到可安装的 APK 文件"
+                    continue
+                }
+                Log.i(TAG, "checkLatestUpdate succeeded via ${candidate.label}: latest=${info.tagName}")
+                return if (isNewerVersion(currentVersion, info.tagName)) {
+                    CheckResult.UpdateAvailable(currentVersion, info)
+                } else {
+                    CheckResult.UpToDate(currentVersion, info.versionName)
+                }
+            } catch (e: IOException) {
+                Log.w(TAG, "checkLatestUpdate failed via ${candidate.label}: ${e.message}")
+                lastError = formatNetworkError(e)
+            } catch (t: Throwable) {
+                Log.w(TAG, "checkLatestUpdate unexpected error via ${candidate.label}", t)
+                lastError = "检查更新失败：${t.message ?: t.javaClass.simpleName}"
             }
-        } catch (e: IOException) {
-            Log.w(TAG, "checkLatestUpdate failed: ${e.message}")
-            CheckResult.Error(formatNetworkError(e))
-        } catch (t: Throwable) {
-            Log.w(TAG, "checkLatestUpdate unexpected error", t)
-            CheckResult.Error("检查更新失败：${t.message ?: t.javaClass.simpleName}")
         }
+        return CheckResult.Error(lastError)
     }
 
     fun downloadUpdateApk(
@@ -207,7 +267,16 @@ object GitHubAppUpdater {
             .ifBlank { "HongqiCarLink-${release.versionName}.apk" }
         val targetFile = File(updatesDir, safeName)
         val tmpFile = File(updatesDir, "$safeName.tmp")
-        val candidates = buildDownloadCandidates(release.apkDownloadUrl)
+        if (!isTrustedReleaseDownloadUrl(release.apkDownloadUrl)) {
+            return DownloadResult.Error("下载地址不在受信任的官方仓库范围内，已拒绝下载")
+        }
+        val candidates = filterDownloadCandidatesForSha256(
+            buildDownloadCandidates(release.apkDownloadUrl),
+            release.expectedSha256,
+        )
+        if (candidates.isEmpty()) {
+            return DownloadResult.Error("缺少官方完整性校验摘要，无法通过镜像下载")
+        }
         var lastError = "下载失败，请检查车机网络连接"
 
         for (candidate in candidates) {
@@ -319,8 +388,18 @@ object GitHubAppUpdater {
         else String.format(java.util.Locale.US, "%.0f KB", bytes / 1024.0)
     }
 
-    private fun fetchText(urlString: String): String {
-        val conn = openFollowingRedirects(urlString, accept = "application/vnd.github+json")
+    private fun fetchText(
+        urlString: String,
+        accept: String = "application/vnd.github+json",
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = READ_TIMEOUT_MS,
+    ): String {
+        val conn = openFollowingRedirects(
+            initialUrl = urlString,
+            accept = accept,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+        )
         try {
             val code = conn.responseCode
             if (code == 403 || code == 429) {
@@ -393,13 +472,21 @@ object GitHubAppUpdater {
         }
     }
 
-    private fun openFollowingRedirects(initialUrl: String, accept: String): HttpURLConnection {
+    private fun openFollowingRedirects(
+        initialUrl: String,
+        accept: String,
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = READ_TIMEOUT_MS,
+    ): HttpURLConnection {
         var current = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
+            if (!isHttpsUrl(current)) {
+                throw IOException("仅允许通过 HTTPS 安全连接下载更新")
+            }
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", accept)

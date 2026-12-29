@@ -1,0 +1,14 @@
+{
+  "tag_name": "v2.735",
+  "name": "红旗车联 v2.735",
+  "published_at": "2026-12-29T02:14:41Z",
+  "body": "### 红旗车联 v2.735（2026-12-29）\n\n#### 在线更新、网络与音频安全加固\n- **检查更新国内加速与防限流**：新增多源更新检查链路（GitHub 官方接口优先，遇到国内超时或 60 次/小时匿名限流自动回退至国内加速镜像 / jsDelivr CDN / Raw 静态清单 `update-manifest.json`），车机 4G 共享出口 IP 也能稳定查到更新。\n- **更新下载安全门禁强化**：白名单限定仅允许从本官方仓库 Releases 下载；第三方加速镜像强制要求官方 SHA-256 摘要校验（缺失摘要自动禁用镜像、仅走官方 HTTPS 直连）；全程校验重定向必须为 HTTPS。\n- **收窄全局明文 HTTP 流量**：将全局 `usesCleartextTraffic=\"true\"` 替换为 `network_security_config.xml`，默认禁止明文 HTTP，仅放行本地回环 `127.0.0.1` / `localhost` 供车机内网视频代理使用。\n- **麦克风切源清理**：1.2s 全零回退切换采集源前先释放旧硬件音效实例（AEC/NS），防止底层句柄残留。\n\n- **安装包**：`HongqiCarLink-v2.735-20261229-release.apk`（42.35 MB）\n- **SHA-256**：`E98B9437CCCB74636D488DF7290489489105C3A27962BF61B1ABF7E3B5A44F71`\n- **在线升级**：已安装 `v2.728 ~ v2.734` 的车机可直接在 **设置 → 在线更新** 一键下载校验并覆盖升级。\n",
+  "assets": [
+    {
+      "name": "HongqiCarLink-v2.735-20261229-release.apk",
+      "size": 44402121,
+      "digest": "sha256:e98b9437cccb74636d488df7290489489105c3a27962bf61b1abf7e3b5a44f71",
+      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.735/HongqiCarLink-v2.735-20261229-release.apk"
+    }
+  ]
+}
