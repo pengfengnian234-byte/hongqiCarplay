@@ -17,8 +17,8 @@ public final class MerchantClusterHostLayout extends ViewGroup {
     private final SurfaceView video;
     private final View contentOverlay;
     private final MerchantNavOverlayView navigation;
-    private final int physicalWidth;
-    private final int physicalHeight;
+    private int physicalWidth;
+    private int physicalHeight;
     private final FrameLayout videoFrame;
     private MerchantNavSettings settings = MerchantNavSettings.defaults();
     private MerchantGlassPreview glassPreview;
@@ -53,6 +53,19 @@ public final class MerchantClusterHostLayout extends ViewGroup {
     public MerchantNavSettings getSettings() { return settings; }
     public SurfaceView getVideo() { return video; }
 
+    /** 运行期同步视频源尺寸（例如首次连接协商完 CarPlay Ultra 后从 1030×508 更新为 1920×720）。 */
+    public void setSourceSize(int width, int height) {
+        int nextW = Math.max(1, width);
+        int nextH = Math.max(1, height);
+        if (physicalWidth == nextW && physicalHeight == nextH) {
+            return;
+        }
+        physicalWidth = nextW;
+        physicalHeight = nextH;
+        requestLayout();
+        invalidate();
+    }
+
     public void setSettings(MerchantNavSettings value) {
         MerchantNavSettings next = value == null ? MerchantNavSettings.defaults() : value;
         if (settings.equals(next)) return;
@@ -73,13 +86,12 @@ public final class MerchantClusterHostLayout extends ViewGroup {
                     MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
         }
 
-        // 参照实现 w44.onMeasure（w44.java:109-111）：画布按 fit 等比缩放。这里的画布 = 视频源尺寸
-        // （声明给手机的仪表像素尺寸）：声明 1920×720 时与 w44 写死的 1920/720 完全相同；
-        // v2 在未刷 V14 的车上声明物理实际尺寸，此时画布 = 副屏，视频 1:1 铺满，
-        // 不再被按 8:3 算出的横带裁掉上下。
-        float fit = fitScale(width, height);
-        int frameWidth = settings.enabled ? Math.round(physicalWidth * fit) : width;
-        int frameHeight = settings.enabled ? Math.round(physicalHeight * fit) : height;
+        // 等比例居中裁切（center-crop）铺满整块物理仪表区域：
+        // - 视频源 1920×720 投到未刷 V14 的 1030×509 仪表区时，按 max(1030/1920, 509/720) 等比放大到 1357×509
+        //   并居中（leftMargin=-163, topMargin=0），既完全不变形、又无上下黑边，左右多余边缘自然裁掉；
+        // - V14 全屏（1920×720）或普通 CarPlay（1030×508）宽高比一致，1:1 原样铺满不裁切。
+        float zoom = settings.enabled ? settings.clampedMapZoom() : 1.0f;
+        int[] rect = computeCenterCropLayout(width, height, physicalWidth, physicalHeight, zoom);
         ViewGroup.LayoutParams raw = video.getLayoutParams();
         FrameLayout.LayoutParams lp;
         if (raw instanceof FrameLayout.LayoutParams) {
@@ -88,39 +100,40 @@ public final class MerchantClusterHostLayout extends ViewGroup {
             lp = new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
             video.setLayoutParams(lp);
         }
-        if (settings.enabled) {
-            // 参照实现 lx1.D：地图区 = 视频源按 mapZoom 放大后居中（zoom = 1 即整幅画面）。
-            float zoom = settings.clampedMapZoom();
-            lp.width = Math.max(1, Math.round(physicalWidth * zoom * fit));
-            lp.height = Math.max(1, Math.round(physicalHeight * zoom * fit));
-            lp.leftMargin = Math.round((physicalWidth * fit - lp.width) * 0.5f);
-            lp.topMargin = Math.round((physicalHeight * fit - lp.height) * 0.5f);
-        } else {
-            lp.width = width;
-            lp.height = height;
-            lp.leftMargin = 0;
-            lp.topMargin = 0;
-        }
-        videoFrame.measure(MeasureSpec.makeMeasureSpec(frameWidth, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(frameHeight, MeasureSpec.EXACTLY));
+        lp.width = rect[0];
+        lp.height = rect[1];
+        lp.leftMargin = rect[2];
+        lp.topMargin = rect[3];
+        videoFrame.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
     }
 
     @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         int width = right - left;
         int height = bottom - top;
-        float fit = fitScale(width, height);
-        int x = settings.enabled ? Math.round((width - physicalWidth * fit) * 0.5f) : 0;
-        int y = settings.enabled ? Math.round((height - physicalHeight * fit) * 0.5f) : 0;
-        videoFrame.layout(x, y, x + videoFrame.getMeasuredWidth(), y + videoFrame.getMeasuredHeight());
+        videoFrame.layout(0, 0, width, height);
         if (contentOverlay != null) contentOverlay.layout(0, 0, width, height);
         navigation.layout(0, 0, width, height);
     }
 
-    /** 画布（视频源尺寸）等比缩放到本容器的比例——参照实现 w44 的 min(getWidth()/1920, getHeight()/720)。 */
-    private float fitScale(int width, int height) {
-        float w = Math.max(1, physicalWidth);
-        float h = Math.max(1, physicalHeight);
-        return Math.max(0f, Math.min(width / w, height / h));
+    /** 居中裁切（center-crop）等比缩放比例：max(viewWidth/srcWidth, viewHeight/srcHeight)。 */
+    public static float computeFillScale(int viewWidth, int viewHeight, int srcWidth, int srcHeight) {
+        if (viewWidth <= 0 || viewHeight <= 0 || srcWidth <= 0 || srcHeight <= 0) {
+            return 0f;
+        }
+        return Math.max((float) viewWidth / srcWidth, (float) viewHeight / srcHeight);
+    }
+
+    /** 计算等比放大并居中裁切后的视频尺寸与偏移：{videoWidth, videoHeight, leftMargin, topMargin}。 */
+    public static int[] computeCenterCropLayout(
+            int viewWidth, int viewHeight, int srcWidth, int srcHeight, float zoom) {
+        float safeZoom = Float.isFinite(zoom) && zoom > 0f ? zoom : 1.0f;
+        float scale = computeFillScale(viewWidth, viewHeight, srcWidth, srcHeight) * safeZoom;
+        int videoW = Math.max(1, Math.round(srcWidth * scale));
+        int videoH = Math.max(1, Math.round(srcHeight * scale));
+        int left = Math.round((viewWidth - videoW) * 0.5f);
+        int top = Math.round((viewHeight - videoH) * 0.5f);
+        return new int[]{videoW, videoH, left, top};
     }
 
     @Override protected void onDraw(Canvas canvas) {

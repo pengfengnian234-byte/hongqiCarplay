@@ -3,6 +3,7 @@ package com.carup.car.ultra;
 import android.app.Presentation;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -248,15 +249,9 @@ public final class UltraMerchantPresentation extends Presentation {
             texture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
                 @Override
                 public void onSurfaceTextureAvailable(SurfaceTexture st, int width, int height) {
-                    // 按声明给手机的视频尺寸设置默认缓冲区（Ultra 为 1920×720，普通模式为副屏物理尺寸），
-                    // TextureView(MATCH_PARENT) 会完整缩放铺满模拟副屏，避免裁切。
-                    try {
-                        int[] declared = UltraClusterWindow.declaredClusterSize(ctx, getDisplay());
-                        if (declared != null && declared.length == 2 && declared[0] > 0 && declared[1] > 0) {
-                            st.setDefaultBufferSize(declared[0], declared[1]);
-                        }
-                    } catch (Throwable ignored) {
-                    }
+                    // 按声明给手机的视频尺寸设置默认缓冲区，并对 TextureView 应用等比例居中裁切矩阵
+                    // （center-crop）：不变形、无黑边，多余边缘居中裁掉，与实车物理仪表屏几何完全一致。
+                    applyTextureCenterCrop(texture, st, width, height);
                     Surface s = new Surface(st);
                     streamSurface = s;
                     Log.i(TAG, "cluster presentation surface created (texture)");
@@ -266,6 +261,7 @@ public final class UltraMerchantPresentation extends Presentation {
 
                 @Override
                 public void onSurfaceTextureSizeChanged(SurfaceTexture st, int width, int height) {
+                    applyTextureCenterCrop(texture, st, width, height);
                     Surface s = streamSurface;
                     if (s != null && s.isValid()) {
                         UltraClusterWindow.pushPresentationSurface(s);
@@ -683,13 +679,73 @@ public final class UltraMerchantPresentation extends Presentation {
         return ssb;
     }
 
+    /**
+     * 计算 TextureView 居中裁切（center-crop）所需的附加缩放因子 {sx, sy}（纯数学，供 JVM 单测）。
+     * TextureView 默认会把 srcW×srcH 非等比拉伸到 viewW×viewH，施加 (sx, sy) 后恢复严格等比、
+     * 铺满无黑边并居中裁掉多余边缘。
+     */
+    static float[] computeTextureCenterCropScale(int viewW, int viewH, int srcW, int srcH) {
+        if (viewW <= 0 || viewH <= 0 || srcW <= 0 || srcH <= 0) {
+            return new float[]{1f, 1f};
+        }
+        float scaleX = (float) viewW / srcW;
+        float scaleY = (float) viewH / srcH;
+        float fillScale = Math.max(scaleX, scaleY);
+        return new float[]{fillScale / scaleX, fillScale / scaleY};
+    }
+
+    private void applyTextureCenterCrop(TextureView texture, SurfaceTexture st, int viewW, int viewH) {
+        if (texture == null || viewW <= 0 || viewH <= 0) {
+            return;
+        }
+        try {
+            int[] declared = UltraClusterWindow.declaredClusterSize(getContext(), getDisplay());
+            if (declared == null || declared.length != 2 || declared[0] <= 0 || declared[1] <= 0) {
+                return;
+            }
+            if (st != null) {
+                st.setDefaultBufferSize(declared[0], declared[1]);
+            }
+            float[] scale = computeTextureCenterCropScale(viewW, viewH, declared[0], declared[1]);
+            Matrix matrix = new Matrix();
+            matrix.setScale(scale[0], scale[1], viewW * 0.5f, viewH * 0.5f);
+            texture.setTransform(matrix);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void refreshVideoGeometry() {
+        try {
+            int[] declared = UltraClusterWindow.declaredClusterSize(getContext(), getDisplay());
+            if (declared == null || declared.length != 2 || declared[0] <= 0 || declared[1] <= 0) {
+                return;
+            }
+            if (merchantClusterHostLayout != null) {
+                merchantClusterHostLayout.setSourceSize(declared[0], declared[1]);
+            } else if (surfaceView instanceof TextureView) {
+                TextureView tv = (TextureView) surfaceView;
+                applyTextureCenterCrop(tv, tv.getSurfaceTexture(), tv.getWidth(), tv.getHeight());
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 覆盖层可见性只跟随 111 流真实推流状态（参照实现 F3.contains(111)）。 */
     private void syncOverlayToStream() {
-        setOverlayVisible(Hs5SessionState.isClusterStreamActive());
+        boolean active = Hs5SessionState.isClusterStreamActive();
+        if (active) {
+            refreshVideoGeometry();
+        }
+        setOverlayVisible(active);
     }
 
     private void onClusterStreamActiveChanged(boolean active) {
-        mainHandler.post(() -> setOverlayVisible(active));
+        mainHandler.post(() -> {
+            if (active) {
+                refreshVideoGeometry();
+            }
+            setOverlayVisible(active);
+        });
     }
 
     private void postLinkedLyricUpdate() {

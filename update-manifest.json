@@ -1,14 +1,14 @@
 {
-  "tag_name": "v2.738",
-  "name": "红旗车联 v2.738",
-  "published_at": "2026-12-29T03:52:05Z",
-  "body": "### 红旗车联 v2.738（2026-12-29）\n\n#### 优化无线 CarPlay 重复 5 秒 SETUP 断开时的渐进退避与防蓝牙轰炸\n- **渐进退避防蓝牙报错**：当 iPhone 因锁屏未授权、重配蓝牙或息屏后 CarPlay 守护进程卡住，在 AirPlay `SETUP (200 OK)` 后约 5 秒主动发空 `TEARDOWN` 时，不再每隔 2 秒连环拆建蓝牙 RFCOMM（防止触发 iOS `HCI_ERR_AUTH_FAILURE` / RFCOMM 拒连）：\n  - 第 1 次保持 **2s** 静默快恢（偶发竞态依旧秒连）；\n  - 第 2 次放缓至 **6s** 静默重试；\n  - 第 3 次起跨控制器重启保持连续计数（2 分钟自动过期），上报宿主并按 **8s → 12s → 15s** 渐进退避重连；\n  - 会话连上或用户手动点「连接 / 重连 / 切换手机」时立即清零恢复全速。\n- **修复热连设备误降权**：对端一旦到达 AirPlay `SETUP`（`onDeviceInfo`）立即清除此前可能残留的 90s 看门狗降权，避免重连时误去拨离线旁机白等 15s。\n- **清晰引导提示（`WL-36-SETUP-TEARDOWN`）**：连续触发 5 秒握手断开时，首页与重连页直接提示解锁 iPhone、开启「锁定时允许使用 CarPlay 车载」或开关一次手机 Wi-Fi。\n\n- **安装包**：`HongqiCarLink-v2.738-20261229-release.apk`（42.35 MB）\n- **SHA-256**：`7B97EC1CEB344637A8385A6A96295A36842438E5F7776CB55722242C842BB161`\n- **在线升级**：已安装 `v2.728 ~ v2.737` 的车机可直接在 **设置 → 在线更新** 一键下载校验并覆盖升级。\n",
+  "tag_name": "v2.739",
+  "name": "红旗车联 v2.739",
+  "published_at": "2026-12-29T04:20:19Z",
+  "body": "### 红旗车联 v2.739（2026-12-29）\n\n#### 仪表地图等比例居中放大裁切（不变形、无黑边）\n- **实车物理仪表屏（`MerchantClusterHostLayout`）**：将 111 仪表流排版从留黑边缩放改为**等比例居中裁切（center-crop，`max(w/srcW, h/srcH)`）**。未刷 V14 的 `1030×509` 仪表区域接收 `1920×720` CarPlay Ultra 地图流时，严格按原宽高比等比放大至 `1357×509` 并居中显示（左右对称裁掉多余边缘 `163px`），**完全不变形、上下零黑边、车标与前方道路居中**。\n- **平板模拟副屏（`UltraMerchantPresentation`）**：`TextureView` 同步应用等比例居中裁切矩阵（`setTransform`），与实车物理仪表屏保持一致的零变形居中显示；并在 111 流启动时刷新源尺寸，避免首次冷连源尺寸陈旧。\n- **兼容性**：已刷 V14（`1920×720`）与普通 CarPlay（`1030×508`）宽高比匹配，继续 1:1 像素级原样铺满无裁切。\n\n- **安装包**：`HongqiCarLink-v2.739-20261229-release.apk`（42.35 MB）\n- **SHA-256**：`F53421E5514B3E6902B13D1427D0F044BFC206747F3EA9AED0CC45B27A3D887B`\n- **在线升级**：已安装 `v2.728 ~ v2.738` 的车机可直接在 **设置 → 在线更新** 一键下载校验并覆盖升级。\n",
   "assets": [
     {
-      "name": "HongqiCarLink-v2.738-20261229-release.apk",
-      "size": 44402217,
-      "digest": "sha256:7b97ec1ceb344637a8385a6a96295a36842438e5f7776cb55722242c842bb161",
-      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.738/HongqiCarLink-v2.738-20261229-release.apk"
+      "name": "HongqiCarLink-v2.739-20261229-release.apk",
+      "size": 44405993,
+      "digest": "sha256:f53421e5514b3e6902b13d1427d0f044bfc206747f3ea9aed0cc45b27a3d887b",
+      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.739/HongqiCarLink-v2.739-20261229-release.apk"
     }
   ]
 }
