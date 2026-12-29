@@ -86,12 +86,12 @@ public final class MerchantClusterHostLayout extends ViewGroup {
                     MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
         }
 
-        // 等比例居中裁切（center-crop）铺满整块物理仪表区域：
-        // - 视频源 1920×720 投到未刷 V14 的 1030×509 仪表区时，按 max(1030/1920, 509/720) 等比放大到 1357×509
-        //   并居中（leftMargin=-163, topMargin=0），既完全不变形、又无上下黑边，左右多余边缘自然裁掉；
-        // - V14 全屏（1920×720）或普通 CarPlay（1030×508）宽高比一致，1:1 原样铺满不裁切。
+        // 等比例完整适配（fit-center）：按 min(width/srcW, height/srcH) 居中完整显示整幅画面，
+        // 绝不裁切左上角导航卡/左下角到达时间/道路边缘，也不拉伸变形；
+        // - 未刷 V14（1030×509）播放 1920×720 Ultra 流时，居中显示 1030×386，上下自然留黑边，内容 100% 显示全；
+        // - V14 全屏（1920×720）或普通 CarPlay（1030×508）宽高比一致，1:1 铺满无黑边。
         float zoom = settings.enabled ? settings.clampedMapZoom() : 1.0f;
-        int[] rect = computeCenterCropLayout(width, height, physicalWidth, physicalHeight, zoom);
+        int[] rect = computeFitCenterLayout(width, height, physicalWidth, physicalHeight, zoom);
         ViewGroup.LayoutParams raw = video.getLayoutParams();
         FrameLayout.LayoutParams lp;
         if (raw instanceof FrameLayout.LayoutParams) {
@@ -116,19 +116,19 @@ public final class MerchantClusterHostLayout extends ViewGroup {
         navigation.layout(0, 0, width, height);
     }
 
-    /** 居中裁切（center-crop）等比缩放比例：max(viewWidth/srcWidth, viewHeight/srcHeight)。 */
-    public static float computeFillScale(int viewWidth, int viewHeight, int srcWidth, int srcHeight) {
+    /** 完整等比适配（fit-center）缩放比例：min(viewWidth/srcWidth, viewHeight/srcHeight)，不裁切不变形。 */
+    public static float computeFitScale(int viewWidth, int viewHeight, int srcWidth, int srcHeight) {
         if (viewWidth <= 0 || viewHeight <= 0 || srcWidth <= 0 || srcHeight <= 0) {
             return 0f;
         }
-        return Math.max((float) viewWidth / srcWidth, (float) viewHeight / srcHeight);
+        return Math.min((float) viewWidth / srcWidth, (float) viewHeight / srcHeight);
     }
 
-    /** 计算等比放大并居中裁切后的视频尺寸与偏移：{videoWidth, videoHeight, leftMargin, topMargin}。 */
-    public static int[] computeCenterCropLayout(
+    /** 计算等比完整适配并居中后的视频尺寸与偏移：{videoWidth, videoHeight, leftMargin, topMargin}。 */
+    public static int[] computeFitCenterLayout(
             int viewWidth, int viewHeight, int srcWidth, int srcHeight, float zoom) {
         float safeZoom = Float.isFinite(zoom) && zoom > 0f ? zoom : 1.0f;
-        float scale = computeFillScale(viewWidth, viewHeight, srcWidth, srcHeight) * safeZoom;
+        float scale = computeFitScale(viewWidth, viewHeight, srcWidth, srcHeight) * safeZoom;
         int videoW = Math.max(1, Math.round(srcWidth * scale));
         int videoH = Math.max(1, Math.round(srcHeight * scale));
         int left = Math.round((viewWidth - videoW) * 0.5f);

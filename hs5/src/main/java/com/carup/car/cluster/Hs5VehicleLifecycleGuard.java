@@ -189,6 +189,9 @@ public final class Hs5VehicleLifecycleGuard {
         if (c == null) {
             return;
         }
+        if (!shouldSuspendOnScreenOff(Hs5DevicePolicy.isHs5ExclusiveApDevice(c))) {
+            return;
+        }
         try {
             PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
             if (pm != null && pm.isInteractive()) {
@@ -368,7 +371,8 @@ public final class Hs5VehicleLifecycleGuard {
             }
             boolean on = isOemScreenVisiblyOn(c);
             if (!on) {
-                if (!oemScreenOffPending && suspendLevel == SUSPEND_NONE && !powerSuspended
+                if (shouldSuspendOnScreenOff(Hs5DevicePolicy.isHs5ExclusiveApDevice(c))
+                        && !oemScreenOffPending && suspendLevel == SUSPEND_NONE && !powerSuspended
                         && !ignoreRepeatedPowerOffSignal(gracePendingLevel, SUSPEND_SCREEN_OFF)) {
                     oemScreenOffPending = true;
                     long graceMs = Hs5DevicePolicy.readScreenOffGraceSeconds(c) * 1000L;
@@ -884,13 +888,27 @@ public final class Hs5VehicleLifecycleGuard {
         return pendingLevel != SUSPEND_NONE && pendingLevel >= incomingLevel;
     }
 
+    /**
+     * 是否在普通熄屏（ACTION_SCREEN_OFF / 屏幕亮度归零轮询）时触发 1 档挂起断流：
+     * 仅红旗 HS5 车机（{@link Hs5DevicePolicy#isHs5ExclusiveApDevice}）启用，用于兜底熄火锁车黑屏休眠；
+     * 平板 / 手机等非 HS5 设备锁屏只是日常息屏（不会关热点，若单方面拆流会导致 iPhone 留在 CarPlay 模式、
+     * 解锁后被迫整套重连），因此跳过 1 档熄屏拆流，保持会话后台保活，解锁后 Surface 重绑立即请求关键帧恢复。
+     */
+    static boolean shouldSuspendOnScreenOff(boolean isHs5Device) {
+        return isHs5Device;
+    }
+
     /** 排一次熄屏宽限（1 档）；宽限计时期间重复的熄屏信号不重排。 */
     private static void scheduleScreenOffGrace(Context ctx) {
+        Context c = ctx != null ? ctx : appCtx;
+        if (!shouldSuspendOnScreenOff(Hs5DevicePolicy.isHs5ExclusiveApDevice(c))) {
+            return;
+        }
         if (ignoreRepeatedPowerOffSignal(gracePendingLevel, SUSPEND_SCREEN_OFF)) {
             return;
         }
         MAIN.removeCallbacks(SCREEN_OFF_TASK);
-        long graceMs = Hs5DevicePolicy.readScreenOffGraceSeconds(ctx != null ? ctx : appCtx) * 1000L;
+        long graceMs = Hs5DevicePolicy.readScreenOffGraceSeconds(c) * 1000L;
         gracePendingLevel = SUSPEND_SCREEN_OFF;
         MAIN.postDelayed(SCREEN_OFF_TASK, graceMs);
     }

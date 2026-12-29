@@ -1,14 +1,14 @@
 {
-  "tag_name": "v2.741",
-  "name": "红旗车联 v2.741",
-  "published_at": "2026-12-29T06:14:29Z",
-  "body": "### 红旗车联 v2.741（2026-12-29）\n\n#### 仪表屏永久锁定全幅地图（MapsMedia），拦截双表盘黑屏误切\n- **协议层防误切（`UltraEapBridge` + `UltraThemePackage`）**：红旗 HS5（无论未刷 V14 还是已刷 V14 运动主题/表盘模式）均由红旗原厂/V14 固件负责上层表盘，CarPlay 仪表流始终应提供完整地图画布。当在 CarPlay 内切换主题时，**中控屏（`Center_Display`）壁纸、配色与空调栏照常生效**；若 iPhone 试图把仪表屏（`Cluster_Display`）切到 5 套空槽双表盘（`Cobranded` / `DigiRing` / `Modular` / `DigiBandTicks` / `DigiBand`），车机侧自动拦截并带 400ms 防抖立即拉回 **`MapsMedia` 全幅地图**，彻底杜绝仪表黑屏或重表。\n- **自动自愈旧记录**：升级后首次连接时，若本机曾保存过双表盘款式，自动恢复并强制同步为 `MapsMedia` 全幅地图。\n- **设置页防误触（`CarPlayHostActivity`）**：车机设置「仪表主题 → 款式」弹窗在内置主题下仅展示已锁定的 `MapsMedia（全屏地图）`，避免误点黑屏款式。\n\n- **安装包**：`HongqiCarLink-v2.741-20261229-release.apk`（42.35 MB）\n- **SHA-256**：`4A61CCBFDB2244381D07292F29F7F06AD1AC7B796C0C7BBA5B1CF863E2867314`\n- **在线升级**：已安装 `v2.728 ~ v2.740` 的设备可直接在 **设置 → 在线更新** 一键下载校验并覆盖升级。\n",
+  "tag_name": "v2.742",
+  "name": "红旗车联 v2.742",
+  "published_at": "2026-12-29T07:12:32Z",
+  "body": "### 红旗车联 v2.742（2026-12-29）\n\n#### 仪表地图改为等比例完整显示（fit-center），彻底不裁切导航卡与到达时间\n- **解决裁切问题**：`v2.739 ~ v2.741` 的左右居中裁切（`1357×509` 裁左右各 `163px`）在导航状态下会把左上角转向提示卡与左下角到达时间裁掉一半；现改为**等比例完整居中适配（`fit-center`，`min(w/srcW, h/srcH)`）**：\n  - 未刷 V14（`1030×509`）与平板模拟屏（`1030×508`）接收 `1920×720` CarPlay Ultra 流时，按原比例完整显示 `1030×386` 并上下居中留黑边，**左上角转向卡片、左下角剩余时间/里程、车标和完整道路 100% 不裁切、不变形**；\n  - 已刷 V14（`1920×720`）与普通 CarPlay（`1030×508`）继续 `1:1` 铺满无黑边。\n#### 2. 修复平板/非车机锁屏误触发息屏断流并重连的问题\n- **根因**：此前 `Hs5VehicleLifecycleGuard` 未区分红旗 HS5 车机与普通平板，锁屏 1 秒后即触发车机 `screen-off-grace` 强制拆掉本机 CarPlay 会话，但平板不会关热点，导致 iPhone 仍停在 CarPlay 模式、解锁后强制重连甚至触发 20 秒握手看门狗。\n- **修复**：1 档息屏宽限挂起（`SUSPEND_SCREEN_OFF`）现仅在红旗 HS5 车机上生效（保留实车熄火/黑屏休眠断流与恢复蓝牙）；平板等非 HS5 设备锁屏时保持 CarPlay 音视频会话在后台不断开，解锁后自动重绑 Surface 并立即请求关键帧恢复画面。\n\n- **包含 `v2.741` 全部改进**：仪表屏永久锁定全幅地图（`MapsMedia`），防误切双表盘黑屏；中控壁纸/配色/空调照常独立生效。\n\n- **安装包**：`HongqiCarLink-v2.742-20261229-release.apk`（42.35 MB）\n- **SHA-256**：`090BF62E1B8DD50ABF71634638A77A9F8E9089B98C485D1BCA7D40BF90A79D0D`\n- **在线升级**：已安装 `v2.728 ~ v2.741` 的设备可直接在 **设置 → 在线更新** 一键下载校验并覆盖升级。\n",
   "assets": [
     {
-      "name": "HongqiCarLink-v2.741-20261229-release.apk",
-      "size": 44405049,
-      "digest": "sha256:4a61ccbfdb2244381d07292f29f7f06ad1ac7b796c0c7bba5b1cf863e2867314",
-      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.741/HongqiCarLink-v2.741-20261229-release.apk"
+      "name": "HongqiCarLink-v2.742-20261229-release.apk",
+      "size": 44405085,
+      "digest": "sha256:090bf62e1b8dd50abf71634638a77a9f8e9089b98c485d1bca7d40bf90a79d0d",
+      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.742/HongqiCarLink-v2.742-20261229-release.apk"
     }
   ]
 }

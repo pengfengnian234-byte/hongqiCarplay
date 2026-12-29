@@ -249,9 +249,9 @@ public final class UltraMerchantPresentation extends Presentation {
             texture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
                 @Override
                 public void onSurfaceTextureAvailable(SurfaceTexture st, int width, int height) {
-                    // 按声明给手机的视频尺寸设置默认缓冲区，并对 TextureView 应用等比例居中裁切矩阵
-                    // （center-crop）：不变形、无黑边，多余边缘居中裁掉，与实车物理仪表屏几何完全一致。
-                    applyTextureCenterCrop(texture, st, width, height);
+                    // 按声明给手机的视频尺寸设置默认缓冲区，并对 TextureView 应用等比例完整适配矩阵
+                    // （fit-center）：绝不裁切导航卡/ETA，也不变形，多余上下空间留黑，与实车物理仪表屏几何一致。
+                    applyTextureFitCenter(texture, st, width, height);
                     Surface s = new Surface(st);
                     streamSurface = s;
                     Log.i(TAG, "cluster presentation surface created (texture)");
@@ -261,7 +261,7 @@ public final class UltraMerchantPresentation extends Presentation {
 
                 @Override
                 public void onSurfaceTextureSizeChanged(SurfaceTexture st, int width, int height) {
-                    applyTextureCenterCrop(texture, st, width, height);
+                    applyTextureFitCenter(texture, st, width, height);
                     Surface s = streamSurface;
                     if (s != null && s.isValid()) {
                         UltraClusterWindow.pushPresentationSurface(s);
@@ -680,21 +680,21 @@ public final class UltraMerchantPresentation extends Presentation {
     }
 
     /**
-     * 计算 TextureView 居中裁切（center-crop）所需的附加缩放因子 {sx, sy}（纯数学，供 JVM 单测）。
-     * TextureView 默认会把 srcW×srcH 非等比拉伸到 viewW×viewH，施加 (sx, sy) 后恢复严格等比、
-     * 铺满无黑边并居中裁掉多余边缘。
+     * 计算 TextureView 等比例完整适配（fit-center）所需的附加缩放因子 {sx, sy}（纯数学，供 JVM 单测）。
+     * TextureView 默认会把 srcW×srcH 非等比拉伸到 viewW×viewH，施加 (sx, sy) 后恢复严格等比完整显示，
+     * 绝不裁切左右导航卡与 ETA，上下自然留黑边。
      */
-    static float[] computeTextureCenterCropScale(int viewW, int viewH, int srcW, int srcH) {
+    static float[] computeTextureFitCenterScale(int viewW, int viewH, int srcW, int srcH) {
         if (viewW <= 0 || viewH <= 0 || srcW <= 0 || srcH <= 0) {
             return new float[]{1f, 1f};
         }
         float scaleX = (float) viewW / srcW;
         float scaleY = (float) viewH / srcH;
-        float fillScale = Math.max(scaleX, scaleY);
-        return new float[]{fillScale / scaleX, fillScale / scaleY};
+        float fitScale = Math.min(scaleX, scaleY);
+        return new float[]{fitScale / scaleX, fitScale / scaleY};
     }
 
-    private void applyTextureCenterCrop(TextureView texture, SurfaceTexture st, int viewW, int viewH) {
+    private void applyTextureFitCenter(TextureView texture, SurfaceTexture st, int viewW, int viewH) {
         if (texture == null || viewW <= 0 || viewH <= 0) {
             return;
         }
@@ -706,7 +706,7 @@ public final class UltraMerchantPresentation extends Presentation {
             if (st != null) {
                 st.setDefaultBufferSize(declared[0], declared[1]);
             }
-            float[] scale = computeTextureCenterCropScale(viewW, viewH, declared[0], declared[1]);
+            float[] scale = computeTextureFitCenterScale(viewW, viewH, declared[0], declared[1]);
             Matrix matrix = new Matrix();
             matrix.setScale(scale[0], scale[1], viewW * 0.5f, viewH * 0.5f);
             texture.setTransform(matrix);
@@ -724,7 +724,7 @@ public final class UltraMerchantPresentation extends Presentation {
                 merchantClusterHostLayout.setSourceSize(declared[0], declared[1]);
             } else if (surfaceView instanceof TextureView) {
                 TextureView tv = (TextureView) surfaceView;
-                applyTextureCenterCrop(tv, tv.getSurfaceTexture(), tv.getWidth(), tv.getHeight());
+                applyTextureFitCenter(tv, tv.getSurfaceTexture(), tv.getWidth(), tv.getHeight());
             }
         } catch (Throwable ignored) {
         }
