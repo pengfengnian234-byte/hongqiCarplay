@@ -862,6 +862,11 @@ class CarPlayHostActivity : ComponentActivity() {
     }
     private var edgeSettingsGestureEligible = false
     private val shuttingDown = AtomicBoolean(false)
+    private var mainFirstFrameReceived = false
+    private var wirelessHandoffCompleted = false
+    private val mainStreamBtDisableFallback = Runnable {
+        maybeTriggerMainStreamBtDisable(allowFallbackWithoutWirelessActive = true)
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val reapplyImmersiveRunnable = Runnable {
         if (!isFinishing && !isDestroyed && hasWindowFocus()) {
@@ -1156,6 +1161,13 @@ class CarPlayHostActivity : ComponentActivity() {
             Hs5SessionState.setWiredActive(false)
             runCatching { com.carup.car.cluster.HqViewFocusHold.release(appCtxForShutdown) }
             runCatching { Hs5VehicleLifecycleGuard.reEnableBtForWireless(appCtxForShutdown, "background-shutdown") }
+            runCatching {
+                com.carup.car.wireless.CarBtAudioRoleGuard.restorePriorities(
+                    appCtxForShutdown,
+                    "background-shutdown",
+                    false,
+                )
+            }
             runCatching { UltraEapBridge.onConnectionStop() }
             runCatching { UltraClusterWindow.hide() }
             val t = Thread({
@@ -2026,6 +2038,9 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         com.carup.car.panel.CarUpReturnBall.onForeground(this)
         Hs5VehicleLifecycleGuard.onHostResume(this)
+        if (SCREEN_TYPE_MAIN in activeScreenStreamTypes && Hs5SessionState.isSessionActive()) {
+            runCatching { com.carup.car.cluster.HqViewFocusHold.ensureHeld(applicationContext) }
+        }
         hs5UltraSessionActive = UltraClusterGate.isSessionUltra()
         hs5UltraNegotiatedRounds = UltraClusterGate.negotiatedRounds(this)
         hs5AutoNightMode = getSharedPreferences(Hs5DevicePolicy.PREFS_DIPLAY, MODE_PRIVATE)
@@ -4082,7 +4097,12 @@ class CarPlayHostActivity : ComponentActivity() {
                         appendLog("audio stream type=$type exhausted; keeping CarPlay session alive")
                     }
                 },
-            ).also { outputs?.bind(it) }
+            ).also {
+                outputs?.bind(it)
+                it.setScreenFirstFrameListener { type ->
+                    onScreenFirstFrame(controllerGeneration, type)
+                }
+            }
         } catch (error: Exception) { outputs?.close(); throw error }
     }
 
@@ -4141,9 +4161,9 @@ class CarPlayHostActivity : ComponentActivity() {
                     if (!wirelessEnabled) {
                         AudioProfileSuppressor.onAirPlaySessionActive(applicationContext)
                     }
-                    if (SCREEN_TYPE_MAIN in activeScreenStreamTypes) {
-                        runCatching { Hs5VehicleLifecycleGuard.onMainStreamActive(applicationContext) }
+                    if (mainFirstFrameReceived) {
                         runCatching { com.carup.car.cluster.HqViewFocusHold.acquire(applicationContext) }
+                        maybeTriggerMainStreamBtDisable(allowFallbackWithoutWirelessActive = false)
                     }
                     // 参照实现 f00 的 ia.G0(host)——换会话后麦克风音量测试不再继续跑
                     runCatching { stopMicrophoneGainTest() }
@@ -4276,6 +4296,14 @@ class CarPlayHostActivity : ComponentActivity() {
             if (status == CarPlayStatus.RunningControl) {
                 runCatching { Hs5VehicleLifecycleGuard.onControlChannelRunning(applicationContext) }
             }
+            if (status == CarPlayStatus.WirelessActive) {
+                mainHandler.post {
+                    if (controllerGeneration == restartGeneration && !shuttingDown.get()) {
+                        wirelessHandoffCompleted = true
+                        maybeTriggerMainStreamBtDisable(allowFallbackWithoutWirelessActive = false)
+                    }
+                }
+            }
             if (status is CarPlayStatus.Failed) {
                 cancelMultiIphoneFallback()
                 Hs5SessionState.setConnecting(false)
@@ -4311,9 +4339,11 @@ class CarPlayHostActivity : ComponentActivity() {
             hadLivePicture = true
             userLeftReconnectToHome = false
             reconnectAttemptCount = 0
+            mainFirstFrameReceived = true
+            wirelessHandoffCompleted = true
             Hs5SessionState.setSessionActive(true)
             runCatching { Hs5VehicleLifecycleGuard.onMainStreamActive(applicationContext) }
-            runCatching { com.carup.car.cluster.HqViewFocusHold.acquire(applicationContext) }
+            runCatching { com.carup.car.cluster.HqViewFocusHold.ensureHeld(applicationContext) }
         }
         timelineRevision++
         snapshot.sink.setMediaMetricsMonitor(mediaMetricsMonitor)
@@ -4330,6 +4360,9 @@ class CarPlayHostActivity : ComponentActivity() {
         )
         snapshot.sink.setScreenStreamActiveChangedListener { type, active ->
             onScreenStreamStateChanged(generation, type, active)
+        }
+        snapshot.sink.setScreenFirstFrameListener { type ->
+            onScreenFirstFrame(generation, type)
         }
         currentSurface?.let(::attachSurface)
         clusterPreviewSurface?.let { attachDisplaySurface(SCREEN_TYPE_ALT, it) }
@@ -4984,6 +5017,9 @@ class CarPlayHostActivity : ComponentActivity() {
      */
     private fun releaseSessionState(btReason: String?) {
         cancelMultiIphoneFallback()
+        mainFirstFrameReceived = false
+        wirelessHandoffCompleted = false
+        mainHandler.removeCallbacks(mainStreamBtDisableFallback)
         activeAirPlaySession = null
         Hs5SessionState.setConnecting(false)
         Hs5SessionState.setSessionStored(false)
@@ -4996,6 +5032,13 @@ class CarPlayHostActivity : ComponentActivity() {
         runCatching { com.carup.car.wireless.AudioProfileSuppressor.resetSessionState() }
         if (btReason != null) {
             Hs5VehicleLifecycleGuard.reEnableBtForWireless(applicationContext, btReason)
+            runCatching {
+                com.carup.car.wireless.CarBtAudioRoleGuard.restorePriorities(
+                    applicationContext,
+                    btReason,
+                    false,
+                )
+            }
         }
         runCatching { UltraEapBridge.onConnectionStop() }
         runCatching { UltraClusterWindow.hide() }
@@ -5685,13 +5728,15 @@ class CarPlayHostActivity : ComponentActivity() {
             )
             if (active && type == SCREEN_TYPE_MAIN) {
                 activeDisplaySize?.let { size -> appendLog(HostStreamStateLog.mainConnected(size.width, size.height)) }
-                // 收到 110 主屏流即代表无线/有线投屏已完全建链出画：
-                // 0 延迟立刻关蓝牙（非显式有线）并占住 "17" 语音焦点屏蔽「Hi，红旗」，消除 10 秒风险窗口且未连上不误拦。
-                if (Hs5SessionState.isSessionActive()) {
-                    runCatching { Hs5VehicleLifecycleGuard.onMainStreamActive(applicationContext) }
+                // 注意：RTSP SETUP(110) 成功时视频首帧尚未到达、无线 RFCOMM 可能仍在收尾；
+                // 关蓝牙与占语音焦点统一下沉到 onScreenFirstFrame(110) + WirelessActive（含 1.5s 直连兜底）。
+                if (mainFirstFrameReceived) {
+                    runCatching { com.carup.car.cluster.HqViewFocusHold.acquire(applicationContext) }
+                    maybeTriggerMainStreamBtDisable(allowFallbackWithoutWirelessActive = false)
                 }
-                runCatching { com.carup.car.cluster.HqViewFocusHold.acquire(applicationContext) }
             } else if (!active && type == SCREEN_TYPE_MAIN) {
+                mainFirstFrameReceived = false
+                mainHandler.removeCallbacks(mainStreamBtDisableFallback)
                 runCatching { com.carup.car.cluster.HqViewFocusHold.release(applicationContext) }
             }
             if (!active && type == SCREEN_TYPE_ALT) {
@@ -5710,6 +5755,31 @@ class CarPlayHostActivity : ComponentActivity() {
             }
             updateDebugOverlays()
         }
+    }
+
+    private fun onScreenFirstFrame(generation: Int, type: Int) {
+        runOnUiThread {
+            if (shuttingDown.get() || generation != restartGeneration) return@runOnUiThread
+            if (type != SCREEN_TYPE_MAIN) return@runOnUiThread
+            mainFirstFrameReceived = true
+            runCatching { com.carup.car.cluster.HqViewFocusHold.acquire(applicationContext) }
+            if (!maybeTriggerMainStreamBtDisable(allowFallbackWithoutWirelessActive = false)) {
+                mainHandler.removeCallbacks(mainStreamBtDisableFallback)
+                mainHandler.postDelayed(mainStreamBtDisableFallback, 1_500L)
+            }
+        }
+    }
+
+    private fun maybeTriggerMainStreamBtDisable(allowFallbackWithoutWirelessActive: Boolean): Boolean {
+        if (shuttingDown.get() || !mainFirstFrameReceived) return false
+        if (SCREEN_TYPE_MAIN !in activeScreenStreamTypes || !Hs5SessionState.isSessionActive()) return false
+        val needsWirelessHandoff = wirelessEnabled && !Hs5SessionState.isWiredActive()
+        if (needsWirelessHandoff && !wirelessHandoffCompleted && !allowFallbackWithoutWirelessActive) {
+            return false
+        }
+        mainHandler.removeCallbacks(mainStreamBtDisableFallback)
+        runCatching { Hs5VehicleLifecycleGuard.onMainStreamActive(applicationContext) }
+        return true
     }
 
     private fun setStatus(message: String) {
@@ -6748,8 +6818,8 @@ class CarPlayHostActivity : ComponentActivity() {
         Hs5SessionState.setUserStopped(true)
         reconnectScheduled = false
         val generation = ++restartGeneration
-        // 收尾在这里做完（补上 HUD 电话复位、Ultra EAP 停止、Ultra 仪表窗隐藏）
-        releaseSessionState(null)
+        // 收尾在这里做完（补上 HUD 电话复位、Ultra EAP 停止、Ultra 仪表窗隐藏、恢复蓝牙与优先级）
+        releaseSessionState("cancel-connect")
         val oldController = controller
         val oldSink = sink
         CarPlayBackgroundSession.clear(oldController)

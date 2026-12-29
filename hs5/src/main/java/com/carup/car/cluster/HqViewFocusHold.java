@@ -103,12 +103,44 @@ public final class HqViewFocusHold {
         apply(ctx, false);
     }
 
+    /**
+     * 前台恢复自愈：若途中挂倒挡 / 原车泊车辅助退出主动释放了 "17"，或 HQVehicleService 重启，
+     * 先回读 getAllActiveViews()；仅当 "17" 已不在列表时才补申请，避免无谓焦点抖动。
+     */
+    public static void ensureHeld(final Context ctx) {
+        if (ctx != null && !isEnabled(ctx)) {
+            return;
+        }
+        final Context app = ctx == null ? null : ctx.getApplicationContext();
+        if (app == null) {
+            return;
+        }
+        Thread t = new Thread(() -> ensureHeldSync(app), "xcertplay-view-focus-ensure");
+        t.setDaemon(true);
+        t.start();
+    }
+
     static boolean isHeldForTest() {
         return HELD.get();
     }
 
     static void resetForTest() {
         HELD.set(false);
+    }
+
+    static boolean activeViewsContainHold(List<String> views) {
+        if (views == null) {
+            return false;
+        }
+        for (String v : views) {
+            if (v == null) {
+                continue;
+            }
+            if (VIEW_FOCUS_TYPE_HOLD.equals(v) || v.contains("ACTIVITY_PARK_ASSIST")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static void apply(final Context ctx, final boolean request) {
@@ -198,32 +230,88 @@ public final class HqViewFocusHold {
         }
     }
 
-    static String readActiveViews(IBinder binder) {
+    private static boolean ensureHeldSync(Context app) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final IBinder[] box = new IBinder[1];
+        ServiceConnection connection = new ServiceConnection() {
+            @Override
+            public void onServiceConnected(ComponentName name, IBinder service) {
+                box[0] = service;
+                latch.countDown();
+            }
+
+            @Override
+            public void onServiceDisconnected(ComponentName name) {
+                latch.countDown();
+            }
+        };
+        boolean bound = false;
+        try {
+            Intent intent = new Intent();
+            intent.setComponent(new ComponentName(SERVICE_PACKAGE, SERVICE_CLASS));
+            bound = app.bindService(intent, connection, Context.BIND_AUTO_CREATE);
+            if (!bound || !latch.await(BIND_LATCH_MS, TimeUnit.MILLISECONDS) || box[0] == null) {
+                return false;
+            }
+            IBinder binder = box[0];
+            List<String> current = readActiveViewsRaw(binder);
+            if (activeViewsContainHold(current)) {
+                HELD.set(true);
+                return true;
+            }
+            transactViewFocus(binder, false, LEGACY_VIEW_FOCUS_TYPE_ACTIVE);
+            int result = transactViewFocus(binder, true, VIEW_FOCUS_TYPE_HOLD);
+            if (result == Integer.MIN_VALUE) {
+                return false;
+            }
+            HELD.set(true);
+            Log.i(TAG, "ensureHeld re-acquired(" + VIEW_FOCUS_TYPE_HOLD + ") result=" + result
+                    + " activeViews=" + readActiveViews(binder));
+            return true;
+        } catch (Throwable failure) {
+            Log.w(TAG, "ensureHeld failed: " + failure.getClass().getSimpleName());
+            return false;
+        } finally {
+            if (bound) {
+                try {
+                    app.unbindService(connection);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    static List<String> readActiveViewsRaw(IBinder binder) {
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(DESCRIPTOR);
             if (!binder.transact(TX_GET_ALL_ACTIVE_VIEWS, data, reply, 0)) {
-                return "?";
+                return null;
             }
             reply.readException();
-            List<String> views = reply.createStringArrayList();
-            List<String> compact = new ArrayList<>();
-            if (views != null) {
-                for (String view : views) {
-                    if (view != null) {
-                        // 只保留类型尾名（VIEW_FOCUS_TYPE_xxx -> xxx），日志短一些
-                        int slash = view.lastIndexOf('_');
-                        compact.add(slash >= 0 && slash + 1 < view.length() ? view.substring(slash + 1) : view);
-                    }
-                }
-            }
-            return compact.toString();
+            return reply.createStringArrayList();
         } catch (Throwable failure) {
-            return "?";
+            return null;
         } finally {
             data.recycle();
             reply.recycle();
         }
+    }
+
+    static String readActiveViews(IBinder binder) {
+        List<String> views = readActiveViewsRaw(binder);
+        if (views == null) {
+            return "?";
+        }
+        List<String> compact = new ArrayList<>();
+        for (String view : views) {
+            if (view != null) {
+                // 只保留类型尾名（VIEW_FOCUS_TYPE_xxx -> xxx），日志短一些
+                int slash = view.lastIndexOf('_');
+                compact.add(slash >= 0 && slash + 1 < view.length() ? view.substring(slash + 1) : view);
+            }
+        }
+        return compact.toString();
     }
 }

@@ -70,9 +70,13 @@ public final class CarUpApplication extends Application {
         // 参照实现 IntegrityApplication.onCreate → D0.d(this)：进程每次启动先复位实验开关（automap / vehicle_read_only），
         // 「本次实验会话有效，退出 App 后停止」从进程启动算起；v2 的退出复位在 CarPlayHostActivity.onDestroy。
         com.carup.car.keepalive.KeepAliveBoot.onProcessStart(this);
-        // 进程刚起来时不可能有存活的 CarPlay 会话：把上一个进程意外退出时可能残留的
-        // 视图焦点（"17" 及旧版 "11"）无条件归还给原车（否则原车语音助手会一直不响应方向盘语音键）。
+        // 进程刚起来时不可能有存活的 CarPlay 会话：
+        // 1) 无条件释放上一进程崩溃/强杀可能残留的 "17" 与旧版 "11" 视图焦点；
+        // 2) 若上一进程在蓝牙关闭期间意外退出/覆盖更新，自动恢复车机蓝牙；
+        // 3) 若上一进程残留 PRIORITY_OFF(0)，后台自愈恢复为 PRIORITY_ON(100)（新会话一旦开始会按代次自动中止恢复）。
         try { com.carup.car.cluster.HqViewFocusHold.releaseOnStartup(this); } catch (Throwable ignored) {}
+        try { com.carup.car.cluster.Hs5VehicleLifecycleGuard.restoreBtOnStartupIfNeeded(this); } catch (Throwable ignored) {}
+        try { com.carup.car.wireless.CarBtAudioRoleGuard.restorePriorities(this, "startup-recover", false); } catch (Throwable ignored) {}
         // 参照实现 IntegrityApplication.onCreate 末尾（IntegrityApplication.java:42）：应用初始化完成
         com.carup.car.cluster.LaunchTiming.point(this, "应用初始化完成");
         trackFirstFrame();

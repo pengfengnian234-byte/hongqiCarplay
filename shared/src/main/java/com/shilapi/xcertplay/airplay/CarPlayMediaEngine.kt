@@ -22,6 +22,7 @@ interface MediaSink {
     fun onVideoConfig(type: Int, codecData: ByteArray) {}
     fun onVideoFrame(type: Int, accessUnit: VideoAccessUnit) { accessUnit.close() }
     fun onScreenStreamActive(type: Int, active: Boolean) {}
+    fun onScreenFirstFrame(type: Int) {}
     fun onAudioStarted(type: Int, format: AudioFormat, firstSample: Int) {}
     fun onAudioRtp(type: Int, format: AudioFormat, rtp: ByteArray, sample: Int) {}
     fun onAudioStopped(type: Int) {}
@@ -128,6 +129,7 @@ class CarPlayMediaEngine(
                         if (!firstFrameLogged) {
                             firstFrameLogged = true
                             session.logDebug("airplay screen first frame type=$type codec=$streamCodec bytes=${accessUnit.size}")
+                            sink.onScreenFirstFrame(type)
                         }
                         sink.onVideoFrame(type, accessUnit)
                     }

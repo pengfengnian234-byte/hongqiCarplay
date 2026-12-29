@@ -71,7 +71,12 @@ public final class CarBtAudioRoleGuard {
 
     /** 商家 hz.t / hz.x 读、断 profile 各等 3 秒（hz.java:2085、2169），这里同值。 */
     private static final long PROXY_LATCH_MS = 3000L;
-    private static final long RESTORE_BLOCKING_TIMEOUT_MS = 1200L;
+    private static final long RESTORE_BLOCKING_TIMEOUT_MS = 2500L;
+    private static final long RESTORE_BT_WAIT_MAX_MS = 4000L;
+    private static final long RESTORE_BT_WAIT_STEP_MS = 250L;
+    /** 抑制代数：每次新 CarPlay 连接开始抑制时递增，避免旧会话的异步恢复线程把新会话的 PRIORITY_OFF 覆盖掉。 */
+    private static final java.util.concurrent.atomic.AtomicLong SUPPRESS_GEN =
+            new java.util.concurrent.atomic.AtomicLong(0L);
 
     /** 轮询用单线程定时器（守护线程）。 */
     private static final ScheduledThreadPoolExecutor POLLER = new ScheduledThreadPoolExecutor(1, r -> {
@@ -110,6 +115,7 @@ public final class CarBtAudioRoleGuard {
         }
         final Context app = ctx.getApplicationContext();
         final String normalized = normalize(peerMac);
+        SUPPRESS_GEN.incrementAndGet();
         synchronized (LOCK) {
             peer = normalized;
             fastWindowStartMs = SystemClock.elapsedRealtime();
@@ -211,6 +217,7 @@ public final class CarBtAudioRoleGuard {
         if (want.isEmpty() || !Hs5DevicePolicy.isBtAutoToggleEnabled(app)) {
             return;
         }
+        SUPPRESS_GEN.incrementAndGet();
         recordSuppressedMac(app, want);
         Thread t = new Thread(() -> sweep(app, want, reason, true), "xcertplay-bt-priority-suppress");
         t.setDaemon(true);
@@ -218,8 +225,10 @@ public final class CarBtAudioRoleGuard {
     }
 
     /**
-     * 仅在用户主动「退出应用」或手动关闭「防抢占/自动关蓝牙」开关时，
-     * 将此前置为 PRIORITY_OFF(0) 的手机恢复为 PRIORITY_ON(100)，还原原车蓝牙电话与音乐功能。
+     * 在断开 CarPlay、车辆熄火、退出应用或进程冷启自愈时，将此前置为 PRIORITY_OFF(0) 的手机
+     * 恢复为 PRIORITY_ON(100)，还原原车蓝牙电话与音乐功能。
+     * 若此时蓝牙刚由关转开尚未达到 STATE_ON，最多等待 4s；期间若新 CarPlay 会话发起抑制，
+     * 按 {@link #SUPPRESS_GEN} 代次立刻中止，绝不覆盖新会话的 PRIORITY_OFF。
      */
     public static void restorePriorities(Context ctx, final String reason, boolean blocking) {
         if (ctx == null) {
@@ -230,8 +239,13 @@ public final class CarBtAudioRoleGuard {
         if (macs.isEmpty()) {
             return;
         }
+        final long capturedGen = SUPPRESS_GEN.get();
         Runnable task = () -> {
-            if (restorePriorityList(app, macs, reason)) {
+            if (isRestoreStale(capturedGen, SUPPRESS_GEN.get())) {
+                return;
+            }
+            if (restorePriorityList(app, macs, reason, capturedGen)
+                    && !isRestoreStale(capturedGen, SUPPRESS_GEN.get())) {
                 clearSuppressedMacs(app);
             }
         };
@@ -269,6 +283,7 @@ public final class CarBtAudioRoleGuard {
         }
         final boolean suppressPriority = Hs5DevicePolicy.isBtAutoToggleEnabled(app);
         if (suppressPriority) {
+            SUPPRESS_GEN.incrementAndGet();
             recordSuppressedMac(app, want);
         }
         // 异步执行：一次扫描最多两个代理各等 3 秒，不能卡住无线建链线程（begin 在它上面被调用）。
@@ -565,19 +580,40 @@ public final class CarBtAudioRoleGuard {
         }
     }
 
-    private static boolean restorePriorityList(Context app, Set<String> macs, String reason) {
+    private static boolean restorePriorityList(Context app, Set<String> macs, String reason, long capturedGen) {
         BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
         if (adapter == null) {
             return false;
         }
-        try {
-            if (!adapter.isEnabled()) {
+        long deadline = SystemClock.elapsedRealtime() + RESTORE_BT_WAIT_MAX_MS;
+        while (true) {
+            if (isRestoreStale(capturedGen, SUPPRESS_GEN.get())) {
                 return false;
             }
-        } catch (Throwable ignored) {
+            boolean enabled = false;
+            try {
+                enabled = adapter.isEnabled();
+            } catch (Throwable ignored) {
+            }
+            if (enabled) {
+                break;
+            }
+            if (SystemClock.elapsedRealtime() >= deadline) {
+                Log.i(TAG, "restorePriorities deferred (" + reason + "): Bluetooth still off");
+                return false;
+            }
+            try {
+                Thread.sleep(RESTORE_BT_WAIT_STEP_MS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
         }
         boolean anyRestored = false;
         for (int profile : new int[]{PROFILE_A2DP_SINK, PROFILE_HEADSET_CLIENT}) {
+            if (isRestoreStale(capturedGen, SUPPRESS_GEN.get())) {
+                return false;
+            }
             Class<?> proxyClass = proxyClass(profile);
             if (proxyClass == null || isProfileMarkedUnsupported(profile)) {
                 continue;
@@ -605,9 +641,12 @@ public final class CarBtAudioRoleGuard {
                 }
                 BluetoothProfile service = (BluetoothProfile) box[0];
                 try {
-                    if (proxyClass.isInstance(service)) {
+                    if (proxyClass.isInstance(service) && !isRestoreStale(capturedGen, SUPPRESS_GEN.get())) {
                         anyRestored = true;
                         for (String mac : macs) {
+                            if (isRestoreStale(capturedGen, SUPPRESS_GEN.get())) {
+                                return false;
+                            }
                             BluetoothDevice remote = remoteDeviceOrNull(adapter, mac);
                             if (remote != null) {
                                 applyPriorityIfNeeded(proxyClass, service, remote, PRIORITY_ON, profile, reason);
@@ -629,6 +668,10 @@ public final class CarBtAudioRoleGuard {
             }
         }
         return anyRestored;
+    }
+
+    public static boolean isRestoreStale(long capturedGen, long currentGen) {
+        return capturedGen != currentGen;
     }
 
     static boolean shouldSuppressPriority(boolean btAutoToggleEnabled, String mac) {

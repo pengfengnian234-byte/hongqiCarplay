@@ -72,6 +72,7 @@ class AndroidMediaSink(
     private val mirrorDecodersReleasedForPlayback = ConcurrentHashMap.newKeySet<Int>()
     private val defaultSurface = surface
     @Volatile private var screenStreamActiveChanged = onScreenStreamActiveChanged
+    @Volatile private var screenFirstFrameListener: ((Int) -> Unit)? = null
     private val surfaces = ConcurrentHashMap<Int, Surface>()
     private val videoDecoders = ConcurrentHashMap<Int, VideoDecoder>()
     private val audioRenderers = ConcurrentHashMap<Int, AudioRenderer>()
@@ -234,6 +235,10 @@ class AndroidMediaSink(
         screenStreamActiveChanged = listener
     }
 
+    fun setScreenFirstFrameListener(listener: ((Int) -> Unit)?) {
+        screenFirstFrameListener = listener
+    }
+
     fun setMediaMetricsMonitor(monitor: MediaMetricsMonitor?) {
         mediaMetricsMonitor = monitor
         videoDecoders.values.forEach { it.setMediaMetricsMonitor(monitor) }
@@ -312,6 +317,10 @@ class AndroidMediaSink(
         // Only a preview decoder created with a Surface may take frames; it never holds them.
         val decoder = videoDecoders[type]
         if (decoder != null) decoder.submit(accessUnit, arrivalUs) else accessUnit.close()
+    }
+
+    override fun onScreenFirstFrame(type: Int) {
+        screenFirstFrameListener?.invoke(type)
     }
 
     override fun onScreenStreamActive(type: Int, active: Boolean) {

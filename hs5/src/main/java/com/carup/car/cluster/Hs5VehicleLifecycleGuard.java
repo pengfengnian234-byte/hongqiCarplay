@@ -44,6 +44,7 @@ public final class Hs5VehicleLifecycleGuard {
     private static final String KEY_APPEARANCE = "appearance";
     private static final String PREFS_CP = "xcertplay_airplay";
     private static final String KEY_BT_AUTO_TOGGLE = "bt_auto_toggle_v1";
+    static final String KEY_BT_DISABLED_BY_GUARD = "bt_disabled_by_guard_v1";
 
     private static final String ACTION_FAW_POWER = "com.faw.hqzl3.hqvehicleproxy.power.action.powerState";
     private static final String ACTION_POWER_IGN = "com.power.action.POWER_IGN";
@@ -55,6 +56,7 @@ public final class Hs5VehicleLifecycleGuard {
     private static final long OEM_SCREEN_POLL_MS = 2_000L;
     private static final long BT_DISABLE_DELAY_MS = 10_000L;
     private static final long BT_DISABLE_DEDUP_MS = 5_000L;
+    private static final long BT_DISABLE_RETRY_MS = 1_500L;
 
     public static final int SUSPEND_NONE = 0;
     public static final int SUSPEND_SCREEN_OFF = 1;
@@ -147,7 +149,7 @@ public final class Hs5VehicleLifecycleGuard {
             }
             if (btDisabledByGuard && !powerSuspended
                     && (!Hs5SessionState.hasSession() || !Hs5SessionState.isSessionActive())) {
-                btDisabledByGuard = false;
+                setBtDisabledByGuard(act, false);
                 enableBtIfOff(act, "session-dropped-restore");
             }
             boolean autoNight = act.getSharedPreferences(PREFS_DISPLAY, Context.MODE_PRIVATE)
@@ -518,7 +520,7 @@ public final class Hs5VehicleLifecycleGuard {
                 isPowerSuspended(), Hs5PowerApController.isTx209Zero())) {
             return;
         }
-        btDisabledByGuard = false;
+        setBtDisabledByGuard(app, false);
         enableBtIfOff(app, "host-closing-restore-bt");
     }
 
@@ -553,7 +555,7 @@ public final class Hs5VehicleLifecycleGuard {
             }
             // finish（返回键关页）时的蓝牙恢复按参照实现条件由 onHostFinishing() 处理，这里只管宿主被系统回收的情况
             if (btDisabledByGuard && !powerSuspended && (activity == null || !activity.isFinishing())) {
-                btDisabledByGuard = false;
+                setBtDisabledByGuard(app, false);
                 enableBtIfOff(app, "carplay-ended");
             }
         }
@@ -722,9 +724,45 @@ public final class Hs5VehicleLifecycleGuard {
         if (c == null || !btDisabledByGuard || isPowerSuspended()) {
             return;
         }
-        btDisabledByGuard = false;
+        setBtDisabledByGuard(c, false);
         lastBtDisableMs = 0L;
         enableBtIfOff(c, reason);
+    }
+
+    /** 进程冷启恢复：若上一进程在蓝牙关闭期间崩溃 / 被杀 / 在线更新覆盖安装，启动时立即自动恢复蓝牙。 */
+    public static void restoreBtOnStartupIfNeeded(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        Context app = ctx.getApplicationContext();
+        boolean wasDisabledByGuard = false;
+        try {
+            wasDisabledByGuard = app.getSharedPreferences(PREFS_CP, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_BT_DISABLED_BY_GUARD, false);
+        } catch (Throwable ignored) {
+        }
+        if (!wasDisabledByGuard) {
+            return;
+        }
+        setBtDisabledByGuard(app, false);
+        if (!Hs5PowerApController.isTx209Zero()) {
+            enableBtIfOff(app, "startup-recover-bt");
+        }
+    }
+
+    private static void setBtDisabledByGuard(Context ctx, boolean disabled) {
+        btDisabledByGuard = disabled;
+        Context c = ctx != null ? ctx.getApplicationContext() : appCtx;
+        if (c == null) {
+            return;
+        }
+        try {
+            c.getSharedPreferences(PREFS_CP, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_BT_DISABLED_BY_GUARD, disabled)
+                    .apply();
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void ensureBtProfileGuard(Context ctx) {
@@ -994,6 +1032,18 @@ public final class Hs5VehicleLifecycleGuard {
             HqViewFocusHold.release(appCtx);
         } catch (Throwable ignored) {
         }
+        if (targetLevel >= SUSPEND_IGNITION_OFF && appCtx != null) {
+            // 车辆熄火自动恢复原车蓝牙开关与 HFP/A2DP 优先级，避免下次不开 CarPlay 或卸载后原车蓝牙不可用。
+            // 此时 powerSuspended 已为 true，CarUpKeepAliveService 不会因重开蓝牙误拉起宿主。
+            if (btDisabledByGuard) {
+                setBtDisabledByGuard(appCtx, false);
+                enableBtIfOff(appCtx, "ignition-off-restore-bt");
+            }
+            try {
+                com.carup.car.wireless.CarBtAudioRoleGuard.restorePriorities(appCtx, "ignition-off", false);
+            } catch (Throwable ignored) {
+            }
+        }
         Activity act = hostRef != null ? hostRef.get() : null;
         if ((act != null && !act.isFinishing()) || Hs5SessionState.hasSession()) {
             resumeCarPlayOnWake = true;
@@ -1035,8 +1085,12 @@ public final class Hs5VehicleLifecycleGuard {
         if (app == null) return;
         Hs5PowerApController.onPowerOn(app);
         if (btDisabledByGuard) {
-            btDisabledByGuard = false;
+            setBtDisabledByGuard(app, false);
             enableBtIfOff(app, "power-wake");
+        }
+        try {
+            com.carup.car.wireless.CarBtAudioRoleGuard.restorePriorities(app, "power-wake", false);
+        } catch (Throwable ignored) {
         }
         Hs5LocalApCoordinator.autoStartLocalApOnce(app);
         // 传输切换轮询改成事件驱动后，靠亮屏 / 来电重新起跑。亮屏广播先到保活服务、
@@ -1069,6 +1123,10 @@ public final class Hs5VehicleLifecycleGuard {
     }
 
     private static void disableBtIfOn(Context ctx, String reason) {
+        disableBtIfOn(ctx, reason, true);
+    }
+
+    private static void disableBtIfOn(final Context ctx, final String reason, boolean allowRetry) {
         try {
             BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
             if (adapter == null || !adapter.isEnabled()) return;
@@ -1076,10 +1134,29 @@ public final class Hs5VehicleLifecycleGuard {
             if (now - lastBtDisableMs < BT_DISABLE_DEDUP_MS) return;
             lastBtDisableMs = now;
             Object ret = adapter.getClass().getMethod("disable").invoke(adapter);
-            btDisabledByGuard = true;
-            Log.i(TAG, "CarPlay active; BT disable requested=" + ret + " (" + reason + ")");
+            boolean accepted = shouldMarkBtDisabled(ret, adapter.isEnabled());
+            if (accepted) {
+                setBtDisabledByGuard(ctx, true);
+                Log.i(TAG, "CarPlay active; BT disable requested=" + ret + " (" + reason + ")");
+            } else {
+                Log.w(TAG, "BT disable rejected by adapter ret=" + ret + " (" + reason + "), retry=" + allowRetry);
+                if (allowRetry) {
+                    lastBtDisableMs = 0L;
+                    MAIN.postDelayed(() -> {
+                        if (!powerSuspended && Hs5SessionState.hasSession()
+                                && Hs5SessionState.isSessionActive() && isBtAutoToggleEnabled(ctx)) {
+                            disableBtIfOn(ctx, reason + "-retry", false);
+                        }
+                    }, BT_DISABLE_RETRY_MS);
+                }
+            }
         } catch (Throwable ignored) {
         }
+    }
+
+    /** adapter.disable() 明确返回 true 或适配器已处于关闭状态才记 btDisabledByGuard。 */
+    static boolean shouldMarkBtDisabled(Object disableReturn, boolean stillEnabledAfterCall) {
+        return Boolean.TRUE.equals(disableReturn) || !stillEnabledAfterCall;
     }
 
     /**
