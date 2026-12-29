@@ -423,14 +423,29 @@ public final class UltraThemePackage {
         return null;
     }
 
+    /**
+     * 仪表屏（Cluster_Display）强制锁定全幅地图（MapsMedia）：
+     * 红旗 HS5（无论未刷 V14 还是已刷 V14 运动主题）均由原车/V14 固件负责表盘层，
+     * Ultra 主题包内其余 5 个双表盘款式在 111 流中左右为空槽且默认页为黑屏 ADAS，
+     * 因此当主题含 MapsMedia 时，Cluster_Display 始终解析为全幅地图（Center_Display 主屏壁纸/配色不受影响）。
+     */
+    public static Selection enforceClusterFullMapLayout(Theme theme, String requestedLayoutId, String requestedPaletteId) {
+        if (theme == null || theme.clusterLayouts.isEmpty()) return null;
+        if (theme.layoutById(FULL_MAP_LAYOUT_ID) != null) {
+            return select(theme, FULL_MAP_LAYOUT_ID, requestedPaletteId);
+        }
+        return select(theme, requestedLayoutId, requestedPaletteId);
+    }
+
     public static Selection currentSelection(Context ctx, Theme theme) {
         if (ctx == null || theme == null) return null;
         SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String savedLayout = sp.getString("layout", null);
         String savedPalette = sp.getString("palette", null);
-        if (!sp.getBoolean(KEY_FULL_MAP_MIGRATED, false)
-                && theme.layoutById(FULL_MAP_LAYOUT_ID) != null) {
-            Selection migrated = select(theme, FULL_MAP_LAYOUT_ID, savedPalette);
+        boolean hasFullMap = theme.layoutById(FULL_MAP_LAYOUT_ID) != null;
+        if (hasFullMap && (!sp.getBoolean(KEY_FULL_MAP_MIGRATED, false)
+                || !FULL_MAP_LAYOUT_ID.equals(savedLayout))) {
+            Selection migrated = enforceClusterFullMapLayout(theme, FULL_MAP_LAYOUT_ID, savedPalette);
             if (migrated != null) {
                 sp.edit()
                         .putString("layout", migrated.layoutId)
@@ -442,7 +457,7 @@ public final class UltraThemePackage {
                 return migrated;
             }
         }
-        return select(theme, savedLayout, savedPalette);
+        return enforceClusterFullMapLayout(theme, savedLayout, savedPalette);
     }
 
     /** 是否需要在下次 Ultra 会话就绪时强制向 iPhone 下发一次 MapsMedia（覆盖 iPhone 旧缓存款式）。 */
@@ -479,7 +494,8 @@ public final class UltraThemePackage {
         if (theme == null || theme.layoutById(layoutId) == null) return false;
         SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String curPalette = paletteId != null ? paletteId : sp.getString("palette", null);
-        Selection sel = select(theme, layoutId, curPalette);
+        Selection sel = enforceClusterFullMapLayout(theme, layoutId, curPalette);
+        if (sel == null) return false;
         SharedPreferences.Editor ed = sp.edit()
                 .putString("layout", sel.layoutId)
                 .putString("palette", sel.paletteId)

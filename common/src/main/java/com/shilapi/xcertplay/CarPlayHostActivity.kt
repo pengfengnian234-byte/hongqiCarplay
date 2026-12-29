@@ -5185,28 +5185,33 @@ class CarPlayHostActivity : ComponentActivity() {
             .show()
     }
 
-    /** 参照实现 y74.chooseLayout：款式（clusterLayout）单选。 */
+    /** 参照实现 y74.chooseLayout：款式（clusterLayout）单选；含 MapsMedia 时仅保留全屏地图，防止误切黑屏双表盘。 */
     private fun chooseClusterLayout(theme: com.carup.car.ultra.UltraThemePackage.Theme) {
         val cur = com.carup.car.ultra.UltraThemePackage.currentSelection(this, theme)
-        val labels = theme.clusterLayouts.map { layout ->
+        val fullMapOnly = theme.clusterLayouts.filter { layout ->
+            layout.name.equals("MapsMedia", ignoreCase = true) ||
+                layout.id.equals(com.carup.car.ultra.UltraThemePackage.FULL_MAP_LAYOUT_ID, ignoreCase = true)
+        }
+        val candidates = fullMapOnly.ifEmpty { theme.clusterLayouts }
+        val labels = candidates.map { layout ->
             if (layout.name.equals("MapsMedia", ignoreCase = true) ||
-                layout.id.equals("DB7C6944-5DFF-58DF-94E9-91006781FA93", ignoreCase = true)
+                layout.id.equals(com.carup.car.ultra.UltraThemePackage.FULL_MAP_LAYOUT_ID, ignoreCase = true)
             ) {
-                "${layout.name}（全屏地图）"
+                "${layout.name}（全屏地图 · 已锁定）"
             } else {
-                "${layout.name}（双表盘 + 中间小地图）"
+                layout.name
             }
         }.toTypedArray()
-        val checked = theme.clusterLayouts.indexOfFirst { it.id == cur?.layoutId }.coerceAtLeast(0)
+        val checked = candidates.indexOfFirst { it.id == cur?.layoutId }.coerceAtLeast(0)
         android.app.AlertDialog.Builder(this).setTitle("款式")
             .setSingleChoiceItems(labels, checked) { d, which ->
-                val tl = theme.clusterLayouts[which]
+                val tl = candidates[which]
                 val pid = cur?.paletteId?.takeIf { tl.palettes.isEmpty() || tl.palettes.contains(it) }
                     ?: tl.palettes.firstOrNull() ?: theme.palettes.keys.firstOrNull() ?: ""
                 if (com.carup.car.ultra.UltraThemePackage.selectClusterLayout(this, tl.id, pid)) {
                     hs5ClusterThemeLabel = readClusterThemeLabel()
                     com.carup.car.ultra.UltraEapBridge.applySavedThemeToNative(this)
-                    Toast.makeText(this, "款式已切换：${tl.name}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "款式已锁定为全屏地图：${tl.name}", Toast.LENGTH_SHORT).show()
                 }
                 d.dismiss()
             }.setNegativeButton("取消", null).show()

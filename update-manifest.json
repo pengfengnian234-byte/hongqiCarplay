@@ -1,14 +1,14 @@
 {
-  "tag_name": "v2.740",
-  "name": "红旗车联 v2.740",
-  "published_at": "2026-12-29T04:31:44Z",
-  "body": "### 红旗车联 v2.740（2026-12-29）\n\n#### 紧急修复 Android 12+/14+ 连接后 10 秒前台服务闪退（P0）\n- **根因**：`CarUpKeepAliveService` 此前只在 `onCreate()` 调用 `startForeground()`。当应用启动拉起守护服务后，首次 CarPlay 画面就绪再次触发 `startForegroundService()` 仅回调 `onStartCommand()`，因 `onStartCommand()` 未再调用 `startForeground()`，Android 14 在 10 秒后抛出 `ForegroundServiceDidNotStartInTimeException` 导致 App 闪退。\n- **全面加固**：为 `CarUpKeepAliveService` 以及其余全部 5 个前台服务（`TurnAvmService`、`AutoNaviLinkService`、`VehicleReadOnlyService`、`ClusterDisplayStartupService`、`ClusterStartupRecoveryService`）统一提取 `ensureForegroundNotification()`，在 `onCreate()` 与 `onStartCommand()` 双入口保证调用 `startForeground()`，彻底根除 Android 12+/14+ 重复拉起前台服务闪退。\n- **包含 `v2.739` 全部改进**：未刷 V14 车机与平板模拟副屏的 111 仪表地图等比例居中裁切（不变形、上下零黑边）。\n\n- **安装包**：`HongqiCarLink-v2.740-20261229-release.apk`（42.35 MB）\n- **SHA-256**：`153C64B4A4AA0AEC7677AF495A354393E2FDDB4E1122AF65FD11D58C25038127`\n- **在线升级**：已安装 `v2.728 ~ v2.739` 的设备可直接在 **设置 → 在线更新** 一键覆盖升级。\n",
+  "tag_name": "v2.741",
+  "name": "红旗车联 v2.741",
+  "published_at": "2026-12-29T06:14:29Z",
+  "body": "### 红旗车联 v2.741（2026-12-29）\n\n#### 仪表屏永久锁定全幅地图（MapsMedia），拦截双表盘黑屏误切\n- **协议层防误切（`UltraEapBridge` + `UltraThemePackage`）**：红旗 HS5（无论未刷 V14 还是已刷 V14 运动主题/表盘模式）均由红旗原厂/V14 固件负责上层表盘，CarPlay 仪表流始终应提供完整地图画布。当在 CarPlay 内切换主题时，**中控屏（`Center_Display`）壁纸、配色与空调栏照常生效**；若 iPhone 试图把仪表屏（`Cluster_Display`）切到 5 套空槽双表盘（`Cobranded` / `DigiRing` / `Modular` / `DigiBandTicks` / `DigiBand`），车机侧自动拦截并带 400ms 防抖立即拉回 **`MapsMedia` 全幅地图**，彻底杜绝仪表黑屏或重表。\n- **自动自愈旧记录**：升级后首次连接时，若本机曾保存过双表盘款式，自动恢复并强制同步为 `MapsMedia` 全幅地图。\n- **设置页防误触（`CarPlayHostActivity`）**：车机设置「仪表主题 → 款式」弹窗在内置主题下仅展示已锁定的 `MapsMedia（全屏地图）`，避免误点黑屏款式。\n\n- **安装包**：`HongqiCarLink-v2.741-20261229-release.apk`（42.35 MB）\n- **SHA-256**：`4A61CCBFDB2244381D07292F29F7F06AD1AC7B796C0C7BBA5B1CF863E2867314`\n- **在线升级**：已安装 `v2.728 ~ v2.740` 的设备可直接在 **设置 → 在线更新** 一键下载校验并覆盖升级。\n",
   "assets": [
     {
-      "name": "HongqiCarLink-v2.740-20261229-release.apk",
-      "size": 44404533,
-      "digest": "sha256:153c64b4a4aa0aec7677af495a354393e2fddb4e1122af65fd11d58c25038127",
-      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.740/HongqiCarLink-v2.740-20261229-release.apk"
+      "name": "HongqiCarLink-v2.741-20261229-release.apk",
+      "size": 44405049,
+      "digest": "sha256:4a61ccbfdb2244381d07292f29f7f06ad1ac7b796c0c7bba5b1cf863e2867314",
+      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.741/HongqiCarLink-v2.741-20261229-release.apk"
     }
   ]
 }

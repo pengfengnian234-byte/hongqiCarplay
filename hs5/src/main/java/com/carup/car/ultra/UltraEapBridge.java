@@ -1239,7 +1239,24 @@ public final class UltraEapBridge {
     }
 
     private static final long FULL_MAP_FORCE_SYNC_GUARD_MS = 5000L;
+    private static final long CLUSTER_FULL_MAP_REPUSH_DEBOUNCE_MS = 400L;
     private static volatile long fullMapForceSyncGuardUntilMs = 0L;
+    private static volatile long lastClusterFullMapRepushMs = 0L;
+
+    /** 纯判定逻辑（供 JVM 单测）：主题含 MapsMedia 且远端发来非全幅地图双表盘款式时拦截重推，400ms 内防 layout+palette 双发乒乓。 */
+    static boolean shouldRepushClusterFullMap(
+            boolean hasFullMapLayout,
+            String remoteLayoutId,
+            long nowMs,
+            long lastRepushMs) {
+        if (!hasFullMapLayout || remoteLayoutId == null || remoteLayoutId.isEmpty()) {
+            return false;
+        }
+        if (UltraThemePackage.FULL_MAP_LAYOUT_ID.equals(remoteLayoutId)) {
+            return false;
+        }
+        return lastRepushMs <= 0L || (nowMs - lastRepushMs) >= CLUSTER_FULL_MAP_REPUSH_DEBOUNCE_MS;
+    }
 
     /**
      * 参照实现 ts.f(CarPlayHostActivity, true)（ts.java:2437-2470）：
@@ -1289,14 +1306,25 @@ public final class UltraEapBridge {
         }
     }
 
-    /** 布局切换时由 UI 调用：发 layout 并记住（rememberLayout）。 */
+    /** 布局切换时由 UI 调用：发 layout 并记住（rememberLayout）；含 MapsMedia 时仪表始终锁定全幅地图。 */
     public static void onClusterLayoutSelected(String layoutId) {
         if (layoutId == null || layoutId.isEmpty()) {
             return;
         }
+        String targetLayout = layoutId;
         String palette = "blue";
-        sendLayoutAction("layout", "Cluster_Display", layoutId, palette, true);
-        sendLayoutAction("rememberLayout", "Cluster_Display", layoutId, palette, true);
+        Context c = appContext();
+        UltraThemePackage.Theme theme = c != null ? UltraThemePackage.loadTheme(c) : null;
+        if (theme != null && theme.layoutById(UltraThemePackage.FULL_MAP_LAYOUT_ID) != null) {
+            UltraThemePackage.Selection fullMap =
+                    UltraThemePackage.enforceClusterFullMapLayout(theme, layoutId, null);
+            if (fullMap != null) {
+                targetLayout = fullMap.layoutId;
+                palette = fullMap.paletteId != null ? fullMap.paletteId : "";
+            }
+        }
+        sendLayoutAction("layout", "Cluster_Display", targetLayout, palette, true);
+        sendLayoutAction("rememberLayout", "Cluster_Display", targetLayout, palette, true);
     }
 
     /** create 配置里两个 display id 的缺省值：v2 内置主题包（44C9FA31EC-985）package.json 里的实值。 */
@@ -1821,16 +1849,23 @@ public final class UltraEapBridge {
                                     && (theme.palettes.containsKey(paletteId)
                                     || (layout != null && layout.palettes.contains(paletteId)));
                             if (layout != null && (paletteId == null || paletteOk)) {
-                                boolean guardStaleRemote = !UltraThemePackage.FULL_MAP_LAYOUT_ID.equals(layoutId)
-                                        && (UltraThemePackage.isForceFullMapSyncPending(c)
-                                        || android.os.SystemClock.elapsedRealtime() < fullMapForceSyncGuardUntilMs);
-                                if (guardStaleRemote) {
-                                    UltraThemePackage.Selection preferred =
-                                            UltraThemePackage.currentSelection(c, theme);
-                                    if (preferred != null && UltraThemePackage.FULL_MAP_LAYOUT_ID.equals(preferred.layoutId)) {
-                                        sendLayoutAction("layout", display, preferred.layoutId, preferred.paletteId, true);
-                                        Log.i(TAG, "native event " + type + " ignored stale remote layout="
-                                                + layoutId + ", re-pushed MapsMedia");
+                                boolean hasFullMap = theme.layoutById(UltraThemePackage.FULL_MAP_LAYOUT_ID) != null;
+                                if (hasFullMap && !UltraThemePackage.FULL_MAP_LAYOUT_ID.equals(layoutId)) {
+                                    // 仪表屏（Cluster_Display）永久锁定只认 MapsMedia 全幅地图，拒绝 5 套空槽双表盘，
+                                    // 防止黑屏或与红旗原厂/V14 仪表重表；Center_Display 主屏壁纸/配色上方已独立放行不受影响。
+                                    UltraThemePackage.Selection fullMap =
+                                            UltraThemePackage.enforceClusterFullMapLayout(theme, layoutId, paletteId);
+                                    if (fullMap != null) {
+                                        UltraThemePackage.syncClusterLayoutFromRemote(c, fullMap.layoutId, fullMap.paletteId);
+                                        long nowMs = android.os.SystemClock.elapsedRealtime();
+                                        if (shouldRepushClusterFullMap(true, layoutId, nowMs, lastClusterFullMapRepushMs)) {
+                                            lastClusterFullMapRepushMs = nowMs;
+                                            sendLayoutAction("layout", display, fullMap.layoutId, fullMap.paletteId, true);
+                                            sendLayoutAction("rememberLayout", display, fullMap.layoutId, fullMap.paletteId, false);
+                                            Log.i(TAG, "native event " + type + " blocked dial layout="
+                                                    + layoutId + "; locked Cluster_Display to MapsMedia ("
+                                                    + fullMap.paletteId + ")");
+                                        }
                                     }
                                 } else if (UltraThemePackage.syncClusterLayoutFromRemote(c, layoutId, paletteId)) {
                                     UltraThemePackage.Selection sel =
