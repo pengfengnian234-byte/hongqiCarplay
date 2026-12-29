@@ -332,6 +332,11 @@ object CarUpConnectionErrorMapper {
             "解锁 iPhone，进入「设置 › 通用 › CarPlay」选定本车后重试。", 36, TransportKind.WIRELESS,
         ),
         ErrorSpec(
+            "WL-36-SETUP-TEARDOWN", "iPhone 在投屏握手阶段主动断开",
+            "蓝牙、热点与 AirPlay 初始握手均已通过，但 iPhone 等待约 5 秒后主动断开（常见于锁屏未授权、重配蓝牙后待确认，或手机 Wi-Fi 守护进程卡住），已自动放缓重连节奏。",
+            "请解锁 iPhone，进入「设置 › 通用 › CarPlay 车载 › 红旗车联」确认已开启「锁定时允许使用 CarPlay 车载」；若已开启仍断开，请在 iPhone 上关闭再打开一次 Wi-Fi。", 36, TransportKind.WIRELESS,
+        ),
+        ErrorSpec(
             "WL-36-NO-TCP", "iPhone 没有向车机发起无线投屏连接",
             "热点与 AirPlay 监听都已就绪，但车机 7000 端口迟迟未收到 iPhone 的连接请求。",
             "可在 iPhone 上关闭再打开一次蜂窝数据与 Wi-Fi，然后点重连。", 36, TransportKind.WIRELESS,
@@ -635,6 +640,8 @@ object CarUpConnectionErrorMapper {
                 "WL-31-NO-5702"
             lower.contains("never joined") || lower.contains("join the hotspot") ->
                 "WL-34-NEVER-JOIN"
+            lower.contains("setup 阶段主动断开") || lower.contains("pre-active airplay") ->
+                "WL-36-SETUP-TEARDOWN"
             lower.contains("no tcp") || lower.contains("waiting for iphone to connect to airplay") ->
                 if (wired) "WD-21-NO-TCP" else "WL-36-NO-TCP"
             lower.contains("decode") || lower.contains("codec") || lower.contains("hevc") ->

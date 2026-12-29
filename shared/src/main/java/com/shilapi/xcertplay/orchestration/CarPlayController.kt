@@ -262,8 +262,6 @@ class CarPlayController(
     private val wirelessStartSessionSeq = AtomicInteger(0)
     /** 参照实现 hz.g1：本次外部连接内无线启动的内部自动重试计数（f0 入口清零，>1 即对外 Failed）。 */
     private val wirelessInternalRetry = AtomicInteger(0)
-    /** 本次无线建链周期内对端在 SETUP 后未进 /info 即 TEARDOWN 的连续次数（前 2 次静默快重试，不闪红错）。 */
-    private val wirelessPreActiveTeardownRetries = AtomicInteger(0)
     private val wiredGeneration = AtomicInteger(0)
     private val wiredStartSessionSeq = AtomicInteger(0)
     private val nowPlaying = Iap2NowPlayingAccumulator()
@@ -323,7 +321,6 @@ class CarPlayController(
                     }
                 }
             }
-            wirelessPreActiveTeardownRetries.set(0)
             debugLog(
                 "AirPlay session active controller=${session.controllerId ?: "unknown"} " +
                     "peer=${session.host}",
@@ -359,9 +356,13 @@ class CarPlayController(
                 ) {
                     val gen = wirelessGeneration.get()
                     val peerMac = wirelessRfcommPeerMac
+                    val streak = recordWirelessPreActiveTeardown(peerMac)
+                    val delayMs = preActiveTeardownSilentRecoveryDelayMillis(streak)
+                    val willSilentRestart = streak <= MAX_SILENT_PRE_ACTIVE_TEARDOWN_RETRIES
                     debugLog(
-                        "Pre-active AirPlay SETUP teardown from current peer=$peerMac " +
-                            "(${session.host}); scheduling ${PRE_ACTIVE_TEARDOWN_FAST_RECOVER_MILLIS}ms fast recovery",
+                        "Pre-active AirPlay SETUP teardown #$streak from current peer=$peerMac " +
+                            "(${session.host}); scheduling ${delayMs}ms " +
+                            if (willSilentRestart) "silent recovery" else "backoff escalation",
                     )
                     mainHandler.postDelayed(
                         {
@@ -370,22 +371,23 @@ class CarPlayController(
                                 gen == wirelessGeneration.get() &&
                                 !hasActiveOrHandshakingAirPlaySession()
                             ) {
-                                val attempt = wirelessPreActiveTeardownRetries.incrementAndGet()
-                                if (attempt <= MAX_SILENT_PRE_ACTIVE_TEARDOWN_RETRIES) {
+                                if (willSilentRestart) {
                                     debugLog(
-                                        "Pre-active AirPlay teardown fast recovery #$attempt/$MAX_SILENT_PRE_ACTIVE_TEARDOWN_RETRIES " +
+                                        "Pre-active AirPlay teardown fast recovery #$streak/$MAX_SILENT_PRE_ACTIVE_TEARDOWN_RETRIES " +
                                             "silently restarting wireless handshake for peer=$peerMac",
                                     )
                                     restartWireless()
                                 } else {
+                                    val hostDelayMs = preActiveTeardownHostReconnectDelayMillis(streak)
                                     debugLog(
-                                        "Pre-active AirPlay teardown fast recovery #$attempt exhausted for peer=$peerMac; escalating reconnect",
+                                        "Pre-active AirPlay teardown streak #$streak exhausted for peer=$peerMac; " +
+                                            "escalating reconnect (suggested host backoff ${hostDelayMs}ms)",
                                     )
                                     fail(IOException(PRE_ACTIVE_TEARDOWN_FAST_RECOVER_MESSAGE))
                                 }
                             }
                         },
-                        PRE_ACTIVE_TEARDOWN_FAST_RECOVER_MILLIS,
+                        delayMs,
                     )
                     return
                 }
@@ -412,6 +414,9 @@ class CarPlayController(
             // 来电弹窗抢占 CarPlay 通话界面、或蓝牙音乐抢占 CarPlay 音频；仅针对当前 CarPlay 手机 MAC，不关整机蓝牙。
             if (!closed && info.deviceId.isNotBlank()) {
                 wirelessAirPlayPeerSeenMac = info.deviceId.trim().uppercase(java.util.Locale.ROOT)
+                // 对端已成功走到 AirPlay SETUP，证明其蓝牙与热点当前畅通；立即解除此前可能残留的 90s 看门狗降权，
+                // 避免后续重连被误排到离线旁机之后（注意不清除 pre-active TEARDOWN 连续计数，防止退避被重置）。
+                clearWirelessWatchdogCooldown(info.deviceId)
                 com.carup.car.wireless.CarBtAudioRoleGuard.begin(appContext, info.deviceId)
             }
             uiListener?.onDeviceInfo(session, info)
@@ -3178,6 +3183,8 @@ class CarPlayController(
         private const val EXECUTOR_CLOSE_TIMEOUT_MILLIS = 2_000L
 
         private val wirelessHandshakeTimedOutPeers = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private data class PreActiveTeardownStreak(val count: Int, val lastAtMs: Long)
+        private val wirelessPreActiveTeardownStreaks = java.util.concurrent.ConcurrentHashMap<String, PreActiveTeardownStreak>()
 
         internal fun markWirelessHandshakeTimedOut(
             mac: String,
@@ -3204,11 +3211,62 @@ class CarPlayController(
             return active
         }
 
-        fun clearWirelessHandshakeCooldown(mac: String? = null) {
+        internal fun clearWirelessWatchdogCooldown(mac: String? = null) {
             if (mac.isNullOrBlank()) {
                 wirelessHandshakeTimedOutPeers.clear()
             } else {
                 wirelessHandshakeTimedOutPeers.remove(mac.trim().uppercase(java.util.Locale.ROOT))
+            }
+        }
+
+        internal fun recordWirelessPreActiveTeardown(
+            mac: String?,
+            nowMs: Long = android.os.SystemClock.elapsedRealtime(),
+        ): Int {
+            val key = mac?.trim()?.uppercase(java.util.Locale.ROOT).orEmpty().ifEmpty { "*" }
+            val updated = wirelessPreActiveTeardownStreaks.compute(key) { _, prev ->
+                val nextCount = if (prev != null && nowMs - prev.lastAtMs < PRE_ACTIVE_TEARDOWN_STREAK_TTL_MILLIS) {
+                    prev.count + 1
+                } else {
+                    1
+                }
+                PreActiveTeardownStreak(nextCount, nowMs)
+            }
+            return updated?.count ?: 1
+        }
+
+        fun currentWirelessPreActiveTeardownStreak(
+            mac: String? = null,
+            nowMs: Long = android.os.SystemClock.elapsedRealtime(),
+        ): Int {
+            var maxStreak = 0
+            val targetKey = mac?.trim()?.uppercase(java.util.Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            val it = wirelessPreActiveTeardownStreaks.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next()
+                if (nowMs - entry.value.lastAtMs >= PRE_ACTIVE_TEARDOWN_STREAK_TTL_MILLIS) {
+                    it.remove()
+                } else if (targetKey == null || entry.key == targetKey) {
+                    if (entry.value.count > maxStreak) {
+                        maxStreak = entry.value.count
+                    }
+                }
+            }
+            return maxStreak
+        }
+
+        fun preActiveTeardownHostReconnectDelayMillis(streak: Int): Long = when {
+            streak <= 3 -> PRE_ACTIVE_TEARDOWN_HOST_BACKOFF_STEP1_MILLIS
+            streak == 4 -> PRE_ACTIVE_TEARDOWN_HOST_BACKOFF_STEP2_MILLIS
+            else -> PRE_ACTIVE_TEARDOWN_HOST_BACKOFF_MAX_MILLIS
+        }
+
+        fun clearWirelessHandshakeCooldown(mac: String? = null) {
+            clearWirelessWatchdogCooldown(mac)
+            if (mac.isNullOrBlank()) {
+                wirelessPreActiveTeardownStreaks.clear()
+            } else {
+                wirelessPreActiveTeardownStreaks.remove(mac.trim().uppercase(java.util.Locale.ROOT))
             }
         }
     }
@@ -3317,9 +3375,26 @@ internal fun shouldDemoteWirelessPeerOnWatchdog(
 }
 
 internal const val PRE_ACTIVE_TEARDOWN_FAST_RECOVER_MILLIS = 2_000L
+internal const val PRE_ACTIVE_TEARDOWN_SECOND_RETRY_MILLIS = 6_000L
+internal const val PRE_ACTIVE_TEARDOWN_STREAK_TTL_MILLIS = 120_000L
+internal const val PRE_ACTIVE_TEARDOWN_HOST_BACKOFF_STEP1_MILLIS = 8_000L
+internal const val PRE_ACTIVE_TEARDOWN_HOST_BACKOFF_STEP2_MILLIS = 12_000L
+internal const val PRE_ACTIVE_TEARDOWN_HOST_BACKOFF_MAX_MILLIS = 15_000L
 internal const val MAX_SILENT_PRE_ACTIVE_TEARDOWN_RETRIES = 2
-internal const val PRE_ACTIVE_TEARDOWN_FAST_RECOVER_MESSAGE =
-    "对端在 AirPlay SETUP 阶段主动断开，已快速重连"
+const val PRE_ACTIVE_TEARDOWN_FAST_RECOVER_MESSAGE =
+    "对端在 AirPlay SETUP 阶段主动断开，已放缓重连"
+
+/**
+ * 连续出现「SETUP 200 OK 后未发 GET /info 即 TEARDOWN」时的静默等待节奏：
+ * - 第 1 次保持 2s 快恢（不影响偶发竞态秒连）；
+ * - 第 2 次放缓至 6s，给 iPhone 蓝牙/CarPlay 守护进程喘息窗口，避免每 2s 拆 RFCOMM 打成 HCI_ERR_AUTH_FAILURE；
+ * - 第 3 次起等待 2s 确认对端未自行重连后立即上报宿主并显示解锁/Wi-Fi 引导，由宿主执行 8s → 12s → 15s 退避重连。
+ */
+internal fun preActiveTeardownSilentRecoveryDelayMillis(streak: Int): Long = when {
+    streak <= 1 -> PRE_ACTIVE_TEARDOWN_FAST_RECOVER_MILLIS
+    streak == 2 -> PRE_ACTIVE_TEARDOWN_SECOND_RETRY_MILLIS
+    else -> PRE_ACTIVE_TEARDOWN_FAST_RECOVER_MILLIS
+}
 
 /**
  * 无线建链期间，若当前已连上 RFCOMM 的主力手机已完成 Pair-Verify + SETUP（即 session.deviceBtMac

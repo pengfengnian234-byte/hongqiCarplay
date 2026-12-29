@@ -4920,12 +4920,21 @@ class CarPlayHostActivity : ComponentActivity() {
         val pm = getSystemService(PowerManager::class.java)
         val km = getSystemService(KeyguardManager::class.java)
         val screenOffOrLocked = (pm != null && !pm.isInteractive) || (km != null && km.isKeyguardLocked)
-        val delayMillis = ReconnectBackoffPolicy.delayMillis(
+        val baseDelayMillis = ReconnectBackoffPolicy.delayMillis(
             wirelessEnabled,
             reconnectAttempts,
             reason,
             screenOffOrLocked,
         )
+        val delayMillis = if (
+            wirelessEnabled &&
+            reason.contains(com.shilapi.xcertplay.orchestration.PRE_ACTIVE_TEARDOWN_FAST_RECOVER_MESSAGE)
+        ) {
+            val streak = CarPlayController.currentWirelessPreActiveTeardownStreak()
+            maxOf(baseDelayMillis, CarPlayController.preActiveTeardownHostReconnectDelayMillis(streak))
+        } else {
+            baseDelayMillis
+        }
         reconnectScheduled = true
         val generation = restartGeneration
         appendLog("$reason; retrying #$reconnectAttempts in ${delayMillis}ms")
@@ -4950,6 +4959,7 @@ class CarPlayHostActivity : ComponentActivity() {
     /** The home screen's retry button: reconnects now, and that try opens a fresh retry budget. */
     private fun reconnectManually() {
         if (!reconnectExhausted || shuttingDown.get() || menuOpen || handshakeResetInProgress) return
+        CarPlayController.clearWirelessHandshakeCooldown()
         reconnectExhausted = false
         userLeftReconnectToHome = false
         reconnectAttempts = 1
@@ -6278,6 +6288,7 @@ class CarPlayHostActivity : ComponentActivity() {
                                         openSettingsMenu()
                                         hongqiSettingsTab = HongqiSettingsTab.CONNECTION
                                     } else {
+                                        CarPlayController.clearWirelessHandshakeCooldown()
                                         userInitiatedConnect = true
                                         userCancelledConnect = false
                                         userLeftReconnectToHome = false
