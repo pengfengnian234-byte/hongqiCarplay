@@ -4678,8 +4678,9 @@ class CarPlayHostActivity : ComponentActivity() {
      * 初始日夜传 false：参照实现只在日夜变了时微触地图。
      */
     private fun syncAirPlayDarkMode(nudgeMap: Boolean) {
-        val session = activeAirPlaySession ?: return
         val night = darkMode
+        runCatching { UltraEapBridge.syncDarkMode(night) }
+        val session = activeAirPlaySession ?: return
         val gen = ++nightModeNudgeGen
         nightModeNudgeRunnable?.let { mainHandler.removeCallbacks(it) }
         val nudgeTask = Runnable {

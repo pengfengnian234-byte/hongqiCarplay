@@ -672,17 +672,49 @@ public final class UltraEapBridge {
         }
     }
 
-    /** 系统夜间状态（参照实现 s5.o 的来源）。 */
+    /**
+     * 当前生效的日夜状态：优先遵循红旗车联的外观设置（深色/浅色/跟随车机）与车机夜间信号，
+     * 避免 Android 9 车机 Configuration.uiMode 恒为 NIGHT_NO 导致每次重连 Ultra 强行切白。
+     */
     private static boolean isNightMode() {
         try {
             android.content.Context c = appContext();
             if (c == null) return true;
-            int mode = c.getResources().getConfiguration().uiMode
-                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
-            return mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            return com.carup.car.cluster.Hs5VehicleLifecycleGuard.resolveDarkMode(c);
         } catch (Throwable t) {
+            try {
+                android.content.Context c = appContext();
+                if (c == null) return true;
+                int mode = c.getResources().getConfiguration().uiMode
+                        & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+                return mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            } catch (Throwable ignored) {
+                return true;
+            }
+        }
+    }
+
+    /** 宿主切换日夜或会话激活时立即同步给 Ultra native 会话，避免重连后停留在默认浅色。 */
+    public static void syncDarkMode(boolean dark) {
+        lastDarkSent = Boolean.valueOf(dark);
+        if (!isNativeSessionAlive()) {
+            return;
+        }
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("dark", Boolean.valueOf(dark));
+        sendAction("dark", p);
+    }
+
+    /**
+     * 手机侧通过 Ultra appearance 事件下发 "auto"(preference=0) 表示「跟随车机」：
+     * 若用户已在车机端显式固定为深色或浅色，不得在重连瞬间把车机设置覆盖回自动/浅色；
+     * 只有手机显式指定 light/dark，或车机本就处于自动/跟随状态时才同步写回宿主偏好。
+     */
+    public static boolean shouldOverwriteHostAppearance(String currentHostMode, String incomingMerchantMode) {
+        if ("dark".equalsIgnoreCase(incomingMerchantMode) || "light".equalsIgnoreCase(incomingMerchantMode)) {
             return true;
         }
+        return !"dark".equalsIgnoreCase(currentHostMode) && !"light".equalsIgnoreCase(currentHostMode);
     }
 
     /**
@@ -1245,10 +1277,13 @@ public final class UltraEapBridge {
                 sendLayoutAction("layout", displayIds[1], centerLayoutId.trim(),
                         centerPaletteId != null ? centerPaletteId : "", true);
             }
+            boolean resolvedDark = isNightMode();
+            syncDarkMode(resolvedDark);
             Log.i(TAG, "applied saved theme to native cluster="
                     + (sel != null ? sel.layoutId + "/" + sel.paletteId : "none")
                     + " center=" + (centerLayoutId == null || centerLayoutId.trim().isEmpty()
-                    ? "followLayout" : centerLayoutId.trim() + "/" + centerPaletteId));
+                    ? "followLayout" : centerLayoutId.trim() + "/" + centerPaletteId)
+                    + " dark=" + resolvedDark);
         } catch (Throwable t) {
             Log.w(TAG, "applySavedThemeToNative failed: " + t.getClass().getSimpleName());
         }
@@ -1491,6 +1526,7 @@ public final class UltraEapBridge {
             sessionUiSync = false;
             sessionLane2Connected = false;
             nativeUiReady = false;
+            lastDarkSent = null;
             synchronized (SESSION_MODE_LOCK) {
                 sessionModeEmitted = false;
             }
@@ -1702,13 +1738,20 @@ public final class UltraEapBridge {
             String mode = com.carup.car.ultra.theme.ThemeAppearance.merchantMode(event.get("preference"));
             try {
                 if (c != null) {
-                    c.getSharedPreferences("diplay", Context.MODE_PRIVATE).edit()
-                            .putString("appearance", mode).apply();
-                    c.getSharedPreferences("xcertplay_airplay", Context.MODE_PRIVATE).edit()
-                            .putString("appearance_mode", mode).apply();
-                    // 参照实现把这份偏好落在 hqplay_ultra/appearance（lc.java:226-227 写、bg.java:696 读），
-                    // v2 原先只写上面两个自有键；现在同值加写，自有键保留给 Hs5DevicePolicy。
+                    // 参照实现把这份偏好落在 hqplay_ultra/appearance（lc.java:226-227 写、bg.java:696 读）
                     com.carup.car.ultra.theme.ThemeAppearance.saveMerchant(c, mode);
+                    String currentHostMode = com.carup.car.hs5.Hs5DevicePolicy.readAppearanceMode(c);
+                    if (shouldOverwriteHostAppearance(currentHostMode, mode)) {
+                        String hostMode = com.carup.car.hs5.Hs5DevicePolicy.normalizeAppearanceMode(mode);
+                        c.getSharedPreferences("diplay", Context.MODE_PRIVATE).edit()
+                                .remove("appearance_mode")
+                                .putString("appearance", hostMode).apply();
+                        c.getSharedPreferences("xcertplay_airplay", Context.MODE_PRIVATE).edit()
+                                .putString("appearance_mode", hostMode).apply();
+                    } else {
+                        // 手机发来 preference=0（自动跟随车机）而车机已显式固定深/浅色：保留车机偏好并立即回推 dark 状态
+                        syncDarkMode(isNightMode());
+                    }
                 }
             } catch (Throwable ignored) {
             }

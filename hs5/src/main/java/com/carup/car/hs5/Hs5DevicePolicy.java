@@ -359,10 +359,19 @@ public final class Hs5DevicePolicy {
                 m = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                         .getString(KEY_APPEARANCE_MODE, "light");
             }
-            if ("dark".equalsIgnoreCase(m) || "system".equalsIgnoreCase(m)) {
-                return m.toLowerCase(java.util.Locale.ROOT);
-            }
+            return normalizeAppearanceMode(m);
         } catch (Throwable ignored) {
+        }
+        return "light";
+    }
+
+    /** 将外观模式归一化为宿主三态：dark / system（含 Ultra 事件里的 auto）/ light。 */
+    public static String normalizeAppearanceMode(String raw) {
+        if ("dark".equalsIgnoreCase(raw)) {
+            return "dark";
+        }
+        if ("system".equalsIgnoreCase(raw) || "auto".equalsIgnoreCase(raw)) {
+            return "system";
         }
         return "light";
     }
@@ -371,8 +380,7 @@ public final class Hs5DevicePolicy {
         if (ctx == null) {
             return;
         }
-        String norm = ("dark".equalsIgnoreCase(mode) || "system".equalsIgnoreCase(mode))
-                ? mode.toLowerCase(java.util.Locale.ROOT) : "light";
+        String norm = normalizeAppearanceMode(mode);
         Context app = ctx.getApplicationContext();
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
@@ -380,6 +388,7 @@ public final class Hs5DevicePolicy {
                 .apply();
         app.getSharedPreferences(PREFS_DIPLAY, Context.MODE_PRIVATE)
                 .edit()
+                .remove(KEY_APPEARANCE_MODE)
                 .putString("appearance", norm)
                 .apply();
     }
