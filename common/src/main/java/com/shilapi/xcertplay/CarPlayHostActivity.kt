@@ -4301,6 +4301,7 @@ class CarPlayHostActivity : ComponentActivity() {
         viewAreas = snapshot.viewAreas
         handshakeTimeline = snapshot.handshakeTimeline
         activeScreenStreamTypes = snapshot.activeScreenStreamTypes
+        Hs5SessionState.setSessionStored(true)
         if (SCREEN_TYPE_MAIN in snapshot.activeScreenStreamTypes) {
             hadLivePicture = true
             userLeftReconnectToHome = false

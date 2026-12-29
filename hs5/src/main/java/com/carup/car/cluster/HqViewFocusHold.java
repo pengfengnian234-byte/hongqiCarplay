@@ -14,22 +14,29 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * CarPlay 会话期间占住原车「ACTIVE」视图焦点，让方向盘语音键只唤醒 Siri、不唤醒原车语音助手。
+ * CarPlay 会话期间占住原车「PARK_ASSIST ("17" / viewType=16)」视图焦点，让方向盘语音键只唤醒 Siri、
+ * 不唤醒原车语音助手，同时不触发原车 Neu_ViewController 的硬件按键屏蔽。
  *
- * 依据（本车固件反编译，不是推测）：
+ * 依据（本车 3090/3110 固件反编译，不是推测）：
  * <ul>
  *   <li>原厂 HQSystemService 的 HardKeyManager.handleHardKeyOrder：231 键按下时
  *       {@code context.sendBroadcast(VOICE_KEY_DOWN_ACTION)} —— 普通广播，接收方无法截断。</li>
- *   <li>原车语音助手 com.qinggan.ivoka 的 WakeUpDisCheck.viewDisWakeup()：
+ *   <li>原车语音助手 com.qinggan.ivoka 与 QGSpeechService 的 WakeUpDisCheck.viewDisWakeup()：
  *       {@code CarAppFocusManager.getAllActiveViews()} 里只要含
- *       {"9","11","15","16","17","18","19"} 之一，KeyEventBroadCastReceice 就
- *       {@code if (!canWakeup()) return;}（"power IGNOFF and view off, ingore"）。
- *       "11" = HQCarConstants.VIEW_FOCUS_TYPE_ACTIVE。</li>
+ *       {"9","11","15","16","17","18","19"} 之一即禁止唤醒（"power IGNOFF and view off, ingore"）。</li>
+ *   <li><b>避坑（2026-12-29 实车复现 + Neu_ViewController cdex 反编译证实）</b>：
+ *       此前使用 "11"（VIEW_FOCUS_TYPE_ACTIVE → ViewControlManager viewType=14 → AppActivation），
+ *       而 {@code AppActivation.OnKeyEvent} 在 {@code HardKeyManagerServer.DispatchKey} 分发给
+ *       HVCtrlService 客户端之前会硬拦截 {@code 5 / 110 / 231 / 87 / 88}，直接导致方向盘切歌键
+ *       (87/88) 与电话键(5)被车机系统吃掉、完全收不到事件；同理 "9"(AppSOTA=19)、"15"(AppECall=17)
+ *       也全部拦截 87/88。</li>
+ *   <li>只有 {@code "17"}（{@code VIEW_FOCUS_TYPE_ACTIVITY_PARK_ASSIST} → {@code viewType=16 / 0x10}，
+ *       {@code ViewFactory.GetView(16)} 走默认 priority=100、位于独立栈）：
+ *       既在两处 {@code WakeUpDisCheck.mDisWakeupViews} 中有效屏蔽原车语音助手，又不在
+ *       {@code Neu_ViewController.ActiveApps} 拦截列表中，对 87/88/5/231 等全部硬件按键零屏蔽。</li>
  *   <li>IVehicleRemoteClienter（本车 HQVehicleService，与 UltraVehicleClient 同一 binder）：
  *       事务 15 = requestViewFocus(String)，16 = abandonViewFocus(String)，17 = getAllActiveViews()。</li>
  * </ul>
- * 商家 22hs5play 只做了"收到语音键广播 → requestSiri(2)+(3)"（n8 / i4），没有这一步——
- * 按商家原样做，原车助手会和 Siri 一起被唤醒。
  *
  * 全部反射/裸 binder 事务兜底，失败只打日志，不影响 CarPlay 主流程。
  */
@@ -43,8 +50,10 @@ public final class HqViewFocusHold {
     static final int TX_REQUEST_VIEW_FOCUS = 15;
     static final int TX_ABANDON_VIEW_FOCUS = 16;
     static final int TX_GET_ALL_ACTIVE_VIEWS = 17;
-    /** HQCarConstants.VIEW_FOCUS_TYPE_ACTIVE */
-    static final String VIEW_FOCUS_TYPE_ACTIVE = "11";
+    /** HQCarConstants.VIEW_FOCUS_TYPE_ACTIVITY_PARK_ASSIST（viewType=16，不拦截 87/88/5/231，同时屏蔽 ivoka 唤醒）。 */
+    static final String VIEW_FOCUS_TYPE_HOLD = "17";
+    /** 旧版 v2.727-v2.729 使用的 VIEW_FOCUS_TYPE_ACTIVE（viewType=14，AppActivation 会拦截 87/88/5）；升级时主动释放防残留。 */
+    static final String LEGACY_VIEW_FOCUS_TYPE_ACTIVE = "11";
 
     private static final long BIND_LATCH_MS = 3000L;
 
@@ -119,27 +128,18 @@ public final class HqViewFocusHold {
                 return false;
             }
             IBinder binder = box[0];
-            Parcel data = Parcel.obtain();
-            Parcel reply = Parcel.obtain();
-            try {
-                data.writeInterfaceToken(DESCRIPTOR);
-                data.writeString(VIEW_FOCUS_TYPE_ACTIVE);
-                boolean delivered = binder.transact(
-                        request ? TX_REQUEST_VIEW_FOCUS : TX_ABANDON_VIEW_FOCUS, data, reply, 0);
-                if (!delivered) {
-                    Log.w(TAG, "transact not delivered (request=" + request + ")");
-                    return false;
-                }
-                reply.readException();
-                int result = reply.readInt();
-                Log.i(TAG, (request ? "requestViewFocus" : "abandonViewFocus")
-                        + "(" + VIEW_FOCUS_TYPE_ACTIVE + ") result=" + result
-                        + " activeViews=" + readActiveViews(binder));
-                return true;
-            } finally {
-                data.recycle();
-                reply.recycle();
+            // 无论申请还是释放，顺带清理旧版 v2.727-v2.729 可能残留的 "11"(ACTIVE/AppActivation)，
+            // 避免覆盖升级后不重启车机时 87/88 切歌键仍被 AppActivation 拦截。
+            transactViewFocus(binder, false, LEGACY_VIEW_FOCUS_TYPE_ACTIVE);
+            int result = transactViewFocus(binder, request, VIEW_FOCUS_TYPE_HOLD);
+            if (result == Integer.MIN_VALUE) {
+                Log.w(TAG, "transact not delivered (request=" + request + ")");
+                return false;
             }
+            Log.i(TAG, (request ? "requestViewFocus" : "abandonViewFocus")
+                    + "(" + VIEW_FOCUS_TYPE_HOLD + ") result=" + result
+                    + " activeViews=" + readActiveViews(binder));
+            return true;
         } catch (Throwable failure) {
             Log.w(TAG, "view focus transact failed (request=" + request + "): "
                     + failure.getClass().getSimpleName());
@@ -151,6 +151,27 @@ public final class HqViewFocusHold {
                 } catch (Throwable ignored) {
                 }
             }
+        }
+    }
+
+    private static int transactViewFocus(IBinder binder, boolean request, String viewFocusType) {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(DESCRIPTOR);
+            data.writeString(viewFocusType);
+            boolean delivered = binder.transact(
+                    request ? TX_REQUEST_VIEW_FOCUS : TX_ABANDON_VIEW_FOCUS, data, reply, 0);
+            if (!delivered) {
+                return Integer.MIN_VALUE;
+            }
+            reply.readException();
+            return reply.readInt();
+        } catch (Throwable ignored) {
+            return Integer.MIN_VALUE;
+        } finally {
+            data.recycle();
+            reply.recycle();
         }
     }
 

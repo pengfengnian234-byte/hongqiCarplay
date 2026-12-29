@@ -66,7 +66,7 @@ public final class Hs5SessionState {
     }
 
     public static boolean hasSession() {
-        return sessionStored;
+        return sessionStored || sessionActive;
     }
 
     public static void setSessionActive(boolean active) {
