@@ -1,14 +1,14 @@
 {
-  "tag_name": "v2.736",
-  "name": "红旗车联 v2.736",
-  "published_at": "2026-12-29T02:36:11Z",
-  "body": "### 红旗车联 v2.736（2026-12-29）\n\n#### 修复重连后 CarPlay 主题发白（强制切回浅色日间模式）\n- **修复 `UltraEapBridge` 重连强推 `dark=false`**：此前 Ultra 会话初始化与 3 秒看门狗只读取系统 `Configuration.uiMode`（红旗 HS5 Android 9 车机恒为 `NIGHT_NO`），无视用户在红旗车联里选择的「深色」或车机大灯夜间信号，导致每次重连都会把 CarPlay Ultra 强行推回浅色白色主题。现统一读取宿主与车机夜间状态，并在断连清缓存、重连就绪与宿主切换时实时同步。\n- **修复 `auto` 被误判为 `light` 并覆写用户设置**：此前 iPhone 重连下发 `appearance(preference=0)`（自动跟随车机）时，`UltraEapBridge` 会写入 `auto` 覆写车机偏好，而 `Hs5DevicePolicy.readAppearanceMode` 未识别 `auto` 并回退成 `light`，导致整个主题永久发白。现将 `auto` 正确归一化为 `system`，且当车机端已显式固定「深色/浅色」时不再被手机 `preference=0` 覆盖。\n- **同步推进在线更新静态清单**：同步更新 `update-manifest.json`，国内加速镜像与 CDN 可一键检测升级。\n\n- **安装包**：`HongqiCarLink-v2.736-20261229-release.apk`（42.34 MB）\n- **SHA-256**：`F1D95C44DB8E8E60D25E4638AE2FA1FD876D2093FD20774877EE33810668A77A`\n- **在线升级**：已安装 `v2.728 ~ v2.735` 的车机可直接在 **设置 → 在线更新** 一键下载校验并覆盖升级。\n",
+  "tag_name": "v2.737",
+  "name": "红旗车联 v2.737",
+  "published_at": "2026-12-29T03:37:50Z",
+  "body": "### 红旗车联 v2.737（2026-12-29）\n\n#### 修复未刷 V14 车机（1030×509）CarPlay Ultra 仪表地图错位/裁切/车标与道路消失\n- **根因**：CarPlay Ultra 主题包（`package.json`）的 `Cluster_Display` 固定按 **`1920×720`** 坐标系排版所有区域（`MapsMedia` 全幅地图 `[[0,0],[1920,720]]`、`DualDial` 居中地图 `[[660,120],[600,480]]`）。此前在未刷 V14 的 1030×509 车机上向 iPhone 声明了 `1030×508`，导致 iPhone 仍按 1920×720 坐标绘制却只编码左上角 1030×508：全幅地图的车标与道路掉出右下方视野（只剩左上角导航卡与一片空白），双表盘地图被挤到右下角并被裁掉一半。\n- **修复**：`UltraThemePackage` 解析并导出主题包 `Cluster_Display` 画布尺寸（`1920×720`）；CarPlay Ultra（`uiSync`）模式下 `/info` 与 `UltraClusterWindow` 统一声明 `1920×720` 与等比物理宽度（保持 `@2x` 清晰街道比例），再由本地副屏容器完整铺满 `1030×509` 区域，车标居中、道路完整、导航卡片完整且无黑边无裁切。\n- **兼容性**：普通 CarPlay（非 Ultra）仍保留物理 1030×508 原生 1:1 渲染；已刷 V14 的 1920×720 车机保持 1:1 全屏无变化；平板 1030×508 模拟副屏已实机复现并验证修复前后对比通过。\n\n- **安装包**：`HongqiCarLink-v2.737-20261229-release.apk`（42.35 MB）\n- **SHA-256**：`F8DDF3D2A8E75501048E72764BE120AF73F5C25843BDD64BB51B74C524E44A26`\n- **在线升级**：已安装 `v2.728 ~ v2.736` 的车机可直接在 **设置 → 在线更新** 一键下载校验并覆盖升级。\n",
   "assets": [
     {
-      "name": "HongqiCarLink-v2.736-20261229-release.apk",
-      "size": 44401009,
-      "digest": "sha256:f1d95c44db8e8e60d25e4638ae2fa1fd876d2093fd20774877ee33810668a77a",
-      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.736/HongqiCarLink-v2.736-20261229-release.apk"
+      "name": "HongqiCarLink-v2.737-20261229-release.apk",
+      "size": 44403061,
+      "digest": "sha256:f8ddf3d2a8e75501048e72764be120af73f5c25843bdd64bb51b74c524e44a26",
+      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.737/HongqiCarLink-v2.737-20261229-release.apk"
     }
   ]
 }

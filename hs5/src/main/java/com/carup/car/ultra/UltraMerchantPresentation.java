@@ -248,13 +248,12 @@ public final class UltraMerchantPresentation extends Presentation {
             texture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
                 @Override
                 public void onSurfaceTextureAvailable(SurfaceTexture st, int width, int height) {
-                    // 与 603 的 ClusterMapPresentation 一致：显式指定缓冲区尺寸（它硬写 1920×720）。
-                    // 这里取仪表显示器的实际模式尺寸，没刷 V14 的车就是 1030×509，避免缩放/裁切错位。
+                    // 按声明给手机的视频尺寸设置默认缓冲区（Ultra 为 1920×720，普通模式为副屏物理尺寸），
+                    // TextureView(MATCH_PARENT) 会完整缩放铺满模拟副屏，避免裁切。
                     try {
-                        Display d = getDisplay();
-                        Display.Mode mode = d != null ? d.getMode() : null;
-                        if (mode != null && mode.getPhysicalWidth() > 0 && mode.getPhysicalHeight() > 0) {
-                            st.setDefaultBufferSize(mode.getPhysicalWidth(), mode.getPhysicalHeight());
+                        int[] declared = UltraClusterWindow.declaredClusterSize(ctx, getDisplay());
+                        if (declared != null && declared.length == 2 && declared[0] > 0 && declared[1] > 0) {
+                            st.setDefaultBufferSize(declared[0], declared[1]);
                         }
                     } catch (Throwable ignored) {
                     }

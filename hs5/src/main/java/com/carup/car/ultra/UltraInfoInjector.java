@@ -186,6 +186,34 @@ public final class UltraInfoInjector {
     }
 
     /**
+     * CarPlay Ultra 主题包（package.json）中 Cluster_Display 固定按主题画布坐标系（1920×720）排版各 zone
+     * （如 DualDial 地图框 [[660,120],[600,480]]、MapsMedia 全幅 [[0,0],[1920,720]]）。
+     * 若在未刷 V14 的 1030×509 车机上向 iPhone 声明 1030×508，iPhone 仍按 1920×720 坐标排版并裁成左上角 1030×508，
+     * 导致车标/道路掉出右下方、画面只剩左上角卡片与空白区域。
+     * 因此 Ultra uiSync 生效时，Cluster_Display 必须与主题包画布尺寸（1920×720）严格对齐，再由本地副屏容器完整铺满显示。
+     */
+    public static int[] activeClusterCanvasSize(android.content.Context ctx) {
+        if (!negotiated || !isFeatureNegotiated("uiSync")) {
+            return null;
+        }
+        return themeClusterCanvasSize(ctx);
+    }
+
+    /** 读取当前已装 Ultra 主题包的 Cluster_Display 画布尺寸；未提供时回落 1920×720。 */
+    public static int[] themeClusterCanvasSize(android.content.Context ctx) {
+        if (ctx != null) {
+            try {
+                UltraThemePackage.Theme theme = UltraThemePackage.loadThemeCached(ctx);
+                if (theme != null && theme.clusterCanvasWidthPixels > 0 && theme.clusterCanvasHeightPixels > 0) {
+                    return new int[] { theme.clusterCanvasWidthPixels & ~1, theme.clusterCanvasHeightPixels & ~1 };
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return new int[] { 1920, 720 };
+    }
+
+    /**
      * AirPlaySession /info 序列化前调用。
      * VS-PROBE（阶段1 最小实验）：已协商且 Ultra 模式下，只注入
      * vehicleStateProtocolInfo 一个键，刻意不注 uiSyncInfo——避开

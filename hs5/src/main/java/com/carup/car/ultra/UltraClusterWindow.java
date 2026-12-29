@@ -434,11 +434,29 @@ public final class UltraClusterWindow {
             // 与 CarPlayHostActivity 第一个分支同值：手填了 cluster_size_override 就按它声明、按它排版。
             return com.carup.car.hs5.Hs5DevicePolicy.resolveClusterSize(ctx, true);
         }
-        int[] size = candidatePhysicalSize(ctx);
-        if (size == null && fallback != null) {
-            size = evenDisplaySize(fallback);
+        boolean ultraActive = ctx != null && UltraClusterGate.stickyOrSession(ctx);
+        int[] ultraCanvas = ultraActive ? UltraInfoInjector.themeClusterCanvasSize(ctx) : null;
+        int[] physicalSize = candidatePhysicalSize(ctx);
+        if (physicalSize == null && fallback != null) {
+            physicalSize = evenDisplaySize(fallback);
         }
-        return size != null ? size : new int[]{1920, 720};
+        return resolveDeclaredClusterSize(ultraActive, ultraCanvas, physicalSize);
+    }
+
+    /**
+     * 仪表声明像素尺寸决议：
+     * - CarPlay Ultra（uiSync）：必须使用主题包 Cluster_Display 画布尺寸（1920×720），避免 iPhone 按 1920×720
+     *   坐标排布却被 1030×508 视频流裁成左上角（车标/道路掉出视野、双表盘地图错位到右下角）；
+     * - 普通 CarPlay：无主题包固定画布约束，继续上报物理副屏实际尺寸（未刷 V14 车机 1030×508，1:1 渲染）。
+     */
+    static int[] resolveDeclaredClusterSize(boolean ultraActive, int[] ultraCanvas, int[] physicalSize) {
+        if (ultraActive) {
+            if (ultraCanvas != null && ultraCanvas.length == 2 && ultraCanvas[0] > 0 && ultraCanvas[1] > 0) {
+                return new int[]{ultraCanvas[0] & ~1, ultraCanvas[1] & ~1};
+            }
+            return new int[]{1920, 720};
+        }
+        return physicalSize != null ? physicalSize : new int[]{1920, 720};
     }
 
     /** Display 的物理模式尺寸，宽高都取偶数（H.264 宏块要求）；读不到返回 null。 */

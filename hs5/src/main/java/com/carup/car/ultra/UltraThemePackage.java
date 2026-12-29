@@ -122,17 +122,28 @@ public final class UltraThemePackage {
         /** 主屏画布宽 / 高（s74.g / s74.h，主屏 display 的 size）；0 = 主题没给。 */
         public final int mainCanvasWidthPixels;
         public final int mainCanvasHeightPixels;
+        /** 仪表画布宽 / 高（Cluster_Display 的 size，默认 1920×720）；0 = 主题没给。 */
+        public final int clusterCanvasWidthPixels;
+        public final int clusterCanvasHeightPixels;
         /** display density（s74.i，主屏 display 的 density）；0 = 主题没给。 */
         public final int displayDensityDpi;
 
         Theme(String id, List<Layout> clusterLayouts, List<CenterLayout> centerLayouts,
               Map<String, String[]> palettes) {
-            this(id, clusterLayouts, centerLayouts, palettes, null, null, 0, 0, 0);
+            this(id, clusterLayouts, centerLayouts, palettes, null, null, 0, 0, 0, 0, 0);
         }
 
         Theme(String id, List<Layout> clusterLayouts, List<CenterLayout> centerLayouts,
               Map<String, String[]> palettes, String mainDisplay, String clusterDisplay,
               int mainCanvasWidthPixels, int mainCanvasHeightPixels, int displayDensityDpi) {
+            this(id, clusterLayouts, centerLayouts, palettes, mainDisplay, clusterDisplay,
+                    mainCanvasWidthPixels, mainCanvasHeightPixels, 0, 0, displayDensityDpi);
+        }
+
+        Theme(String id, List<Layout> clusterLayouts, List<CenterLayout> centerLayouts,
+              Map<String, String[]> palettes, String mainDisplay, String clusterDisplay,
+              int mainCanvasWidthPixels, int mainCanvasHeightPixels,
+              int clusterCanvasWidthPixels, int clusterCanvasHeightPixels, int displayDensityDpi) {
             this.id = id;
             this.clusterLayouts = clusterLayouts;
             this.centerLayouts = centerLayouts == null ? new ArrayList<CenterLayout>() : centerLayouts;
@@ -141,6 +152,8 @@ public final class UltraThemePackage {
             this.clusterDisplay = clusterDisplay;
             this.mainCanvasWidthPixels = mainCanvasWidthPixels;
             this.mainCanvasHeightPixels = mainCanvasHeightPixels;
+            this.clusterCanvasWidthPixels = clusterCanvasWidthPixels;
+            this.clusterCanvasHeightPixels = clusterCanvasHeightPixels;
             this.displayDensityDpi = displayDensityDpi;
         }
 
@@ -737,11 +750,13 @@ public final class UltraThemePackage {
         List<Layout> layouts = new ArrayList<>();
         List<CenterLayout> centerLayouts = new ArrayList<>();
         ThemeJson.Arr displays = (ThemeJson.Arr) theme.get("displays");
-        // 两个 display 的 id、主屏画布尺寸与 density（参照实现 oq2.java:545-577 → s74.b/c/g/h/i）
+        // 两个 display 的 id、主屏与仪表画布尺寸与 density（参照实现 oq2.java:545-577 → s74.b/c/g/h/i）
         String mainDisplay = null;
         String clusterDisplay = null;
         int canvasWidth = 0;
         int canvasHeight = 0;
+        int clusterCanvasWidth = 0;
+        int clusterCanvasHeight = 0;
         int densityDpi = 0;
         for (int i = 0; i < displays.size(); i++) {
             ThemeJson.Obj d = (ThemeJson.Obj) displays.get(i);
@@ -750,6 +765,11 @@ public final class UltraThemePackage {
             if (!cluster && !"center".equals(kind)) continue;
             if (cluster) {
                 clusterDisplay = ((ThemeJson.Str) d.get("id")).value();
+                ThemeJson.Node sizeNode = d.get("size");
+                if (sizeNode instanceof ThemeJson.Arr && ((ThemeJson.Arr) sizeNode).size() == 2) {
+                    clusterCanvasWidth = Integer.parseInt(((ThemeJson.Num) ((ThemeJson.Arr) sizeNode).get(0)).raw());
+                    clusterCanvasHeight = Integer.parseInt(((ThemeJson.Num) ((ThemeJson.Arr) sizeNode).get(1)).raw());
+                }
             } else {
                 mainDisplay = ((ThemeJson.Str) d.get("id")).value();
                 ThemeJson.Node sizeNode = d.get("size");
@@ -827,7 +847,7 @@ public final class UltraThemePackage {
             }
         }
         Theme t = new Theme(id, layouts, centerLayouts, palettes, mainDisplay, clusterDisplay,
-                canvasWidth, canvasHeight, densityDpi);
+                canvasWidth, canvasHeight, clusterCanvasWidth, clusterCanvasHeight, densityDpi);
         return t;
     }
 

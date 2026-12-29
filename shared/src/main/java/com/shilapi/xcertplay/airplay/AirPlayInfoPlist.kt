@@ -358,14 +358,9 @@ internal object AirPlayDisplayControlFactory {
                 val url = config.cluster?.initialUrl?.takeIf { it in altUrls } ?: altUrls.firstOrNull()
                 url?.let { select(altId, it) }
             }
-            // 对齐参照实现 dk.java:3204-3209：Ultra 主题会话（uiSync 生效）下 111 仪表由 uiSync/displayPlugins 接管，
-            // 清空 initialURL（y5.a(..., 7679)）且不再下发 maps:/car/instrumentcluster/map showUI。
-            val cluster = config.cluster?.let {
-                if (uiSync) it.copy(initialUrl = null)
-                else it.copy(initialUrl = selected[altId] ?: it.initialUrl)
-            }
-            // 对齐参照实现 dk.java:3183-3195（n30Var）：Ultra uiSync 生效时，主屏画布按主题包声明尺寸（1920x720）
-            // 且清空 viewArea/safeArea/viewAreas（y5.a(..., 4924)），确保 iOS CarPlay Ultra 主题与壁纸匹配画布。
+            // 对齐参照实现 dk.java:3183-3195（n30Var）：Ultra uiSync 生效时，主屏与仪表画布均须按主题包声明尺寸
+            // （1920x720）并清空 viewArea/safeArea/viewAreas，避免在未刷 V14 的 1030x509 车机上 iPhone 仍按 1920x720
+            // 排版却只编码左上角 1030x508 导致车标与道路被裁出屏幕。
             val mainCanvas = if (uiSync) {
                 runCatching {
                     com.carup.car.ultra.UltraInfoInjector.activeMainCanvasSize(
@@ -390,6 +385,41 @@ internal object AirPlayDisplayControlFactory {
                     initialUrl = selected[mainId] ?: config.main.initialUrl,
                     initialViewArea = viewAreaIndex,
                 )
+            }
+            // 对齐参照实现 dk.java:3204-3209：Ultra 主题会话（uiSync 生效）下 111 仪表由 uiSync/displayPlugins 接管，
+            // 清空 initialURL 且同步对齐主题包 Cluster_Display 画布尺寸（1920x720）与等比物理宽度（保持 @2x DPI）。
+            val clusterCanvas = if (uiSync) {
+                runCatching {
+                    com.carup.car.ultra.UltraInfoInjector.activeClusterCanvasSize(
+                        com.carup.car.ultra.UltraEapBridge.appContext(),
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+            val cluster = config.cluster?.let { base ->
+                if (uiSync) {
+                    if (clusterCanvas != null && clusterCanvas.size == 2) {
+                        val mainW = main.widthPixels.coerceAtLeast(1)
+                        val mainMm = main.widthPhysicalMm ?: AirPlayDisplaySettings.DEFAULT_WIDTH_PHYSICAL_MM
+                        val scaledMm = Math.round(
+                            mainMm.toDouble() * clusterCanvas[0].toDouble() / mainW.toDouble(),
+                        ).toInt().coerceIn(1, 2000)
+                        base.copy(
+                            widthPixels = clusterCanvas[0],
+                            heightPixels = clusterCanvas[1],
+                            widthPhysicalMm = scaledMm,
+                            heightPhysicalMm = null,
+                            viewArea = null,
+                            safeArea = null,
+                            initialUrl = null,
+                        )
+                    } else {
+                        base.copy(initialUrl = null)
+                    }
+                } else {
+                    base.copy(initialUrl = selected[altId] ?: base.initialUrl)
+                }
             }
             val info = AirPlayInfoPlist.build(
                 config.copy(main = main, cluster = cluster),

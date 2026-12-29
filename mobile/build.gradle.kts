@@ -13,8 +13,8 @@ android {
         applicationId = "com.carup.car"
         minSdk = 28
         targetSdk = 37
-        versionCode = 736
-        versionName = "2.736"
+        versionCode = 737
+        versionName = "2.737"
     }
 
     androidResources {
