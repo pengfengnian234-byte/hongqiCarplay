@@ -844,7 +844,9 @@ class AirPlaySession(
                     )
                     if (streamResponse != null) {
                         activeStreams.add(type)
-                        val streamId = long(streamResponse["streamID"]) ?: long(stream["streamID"])
+                        val streamId = long(streamResponse["streamID"])
+                            ?: long(stream["streamID"])
+                            ?: long(stream["streamConnectionID"])
                         synchronized(activeStreamEntries) {
                             activeStreamEntries.add(ActiveStreamEntry(type, streamId = streamId))
                         }

@@ -45,7 +45,17 @@ public final class MicInputRouter {
     private static volatile Context app;
     private static volatile int activeChannels = 1;
     private static volatile int activeMode = MODE_MONO;
+    private static volatile int activeSource = MediaRecorder.AudioSource.VOICE_COMMUNICATION;
     private static volatile boolean capture4ch = false;
+
+    /**
+     * 每次 MicrophoneUplink 启动分配一个单调递增的归属令牌，避免旧采集线程收尾慢于新通话线程时
+     * 错误调用 onCaptureReleased()/resetAec()/setFocusCallbacks() 夺走新通话的 OEM source=7 焦点
+     * 或把 4ch 降混状态重置为单声道（微信来电响铃切接听高频触发）。
+     */
+    private static final java.util.concurrent.atomic.AtomicLong CAPTURE_OWNER_GEN =
+            new java.util.concurrent.atomic.AtomicLong(0L);
+    private static volatile long activeCaptureOwner = 0L;
 
     // ---- OEM HS5 语音焦点仲裁（CarAudioAttribute，防原车「嗨，红旗」抢麦）----
     private static final Object FOCUS_LOCK = new Object();
@@ -185,6 +195,28 @@ public final class MicInputRouter {
     public static void setFocusCallbacks(Runnable onPaused, Runnable onResumed) {
         onFocusPausedListener = onPaused;
         onFocusResumedListener = onResumed;
+    }
+
+    public static long beginCaptureOwner() {
+        long token = CAPTURE_OWNER_GEN.incrementAndGet();
+        activeCaptureOwner = token;
+        return token;
+    }
+
+    public static boolean isCaptureOwner(long token) {
+        return token > 0L && token == activeCaptureOwner;
+    }
+
+    public static void setFocusCallbacks(long ownerToken, Runnable onPaused, Runnable onResumed) {
+        if (!isCaptureOwner(ownerToken)) {
+            return;
+        }
+        onFocusPausedListener = onPaused;
+        onFocusResumedListener = onResumed;
+    }
+
+    public static int activeSource() {
+        return activeSource;
     }
 
     public static void dispatchAudioFocusChangeForTest(int focusChange) {
@@ -399,10 +431,29 @@ public final class MicInputRouter {
      */
     public static AudioRecord buildBestAudioRecord(
             int requestedSource, int sampleRate, int requestedMask, int bufferBytes) {
+        return buildBestAudioRecord(requestedSource, sampleRate, requestedMask, bufferBytes, null);
+    }
+
+    /**
+     * Replaces MicrophoneUplink API 23+ AudioRecord construction.
+     * On HS5 vehicles, probes 22hs5play candidate order with real PCM peak verification (peak >= 64):
+     * Group 1 VOICE_COMMUNICATION(7): 0x0F (4ch) -> 0x0C (2ch) -> mono;
+     * Group 2 fallback MIC(1): 0x0F (4ch) -> 0x0C (2ch) -> mono.
+     * Supports early cancellation via {@code shouldContinue} so stop/teardown never stalls behind a 1.8s probe.
+     */
+    public static AudioRecord buildBestAudioRecord(
+            int requestedSource,
+            int sampleRate,
+            int requestedMask,
+            int bufferBytes,
+            java.util.function.BooleanSupplier shouldContinue) {
         // 焦点由麦克风工作线程在建录音器之前请求一次（参照实现 t61.b → al2.a()）；a.i 建录音器不再重复请求。
         bufferBytes = recordBufferBytes();
         boolean preferHs5Multi = (requestedMask == AudioFormat.CHANNEL_IN_MONO) && sampleRate > 0;
         if (preferHs5Multi) {
+            if (shouldContinue != null && !shouldContinue.getAsBoolean()) {
+                return null;
+            }
             int[] cached = getCachedWorkingCandidate(sampleRate);
             if (cached != null) {
                 AudioRecord fastRec = cached[1] != 0
@@ -415,7 +466,7 @@ public final class MicInputRouter {
                     return fastRec;
                 }
                 Log.w(TAG, "microphone cached source open failed; falling back to full probe");
-                resetCachedCandidateForTest();
+                invalidateCachedCandidate();
             }
             int[][] group1 = {
                     {MediaRecorder.AudioSource.VOICE_COMMUNICATION, INDEX_MASK_4CH, 4, MODE_4CH_MIC23_REF01},
@@ -430,7 +481,10 @@ public final class MicInputRouter {
             int[] bestStep1 = null;
             int bestPeak1 = -1;
             for (int[] step : group1) {
-                int peak = probeCandidatePeak(step[0], sampleRate, step[1], step[2], bufferBytes);
+                if (shouldContinue != null && !shouldContinue.getAsBoolean()) {
+                    return null;
+                }
+                int peak = probeCandidatePeak(step[0], sampleRate, step[1], step[2], bufferBytes, shouldContinue);
                 // 参照实现 a.h()（a.java:325-345）：峰值严格更大才换，首个探测成功的候选在全员静音时就是「最佳」。
                 if (peak > bestPeak1) {
                     bestPeak1 = peak;
@@ -441,7 +495,10 @@ public final class MicInputRouter {
             int bestPeak2 = -1;
             if (bestPeak1 < PEAK_THRESHOLD) {
                 for (int[] step : group2) {
-                    int peak = probeCandidatePeak(step[0], sampleRate, step[1], step[2], bufferBytes);
+                    if (shouldContinue != null && !shouldContinue.getAsBoolean()) {
+                        return null;
+                    }
+                    int peak = probeCandidatePeak(step[0], sampleRate, step[1], step[2], bufferBytes, shouldContinue);
                     if (peak > bestPeak2) {
                         bestPeak2 = peak;
                         bestStep2 = step;
@@ -449,6 +506,9 @@ public final class MicInputRouter {
                 }
             }
             for (int[] step : captureCandidateOpenOrder(bestStep1, bestPeak1, bestStep2, bestPeak2)) {
+                if (shouldContinue != null && !shouldContinue.getAsBoolean()) {
+                    return null;
+                }
                 AudioRecord rec = step[1] != 0
                         ? tryBuildIndexMask(step[0], sampleRate, step[1], step[2], step[3], bufferBytes)
                         : openMonoRecord(step[0], sampleRate, bufferBytes);
@@ -489,13 +549,65 @@ public final class MicInputRouter {
         int ch = Math.max(1, rec.getChannelCount());
         activeChannels = ch;
         activeMode = MODE_MONO;
+        activeSource = requestedSource;
         capture4ch = false;
         route(rec);
         return rec;
     }
 
+    /**
+     * 通话中若当前采集源持续输出全零静音（例如 3090 某路 VOICE_COMMUNICATION 被 DSP 静音），
+     * 自动切换到另一组音频源（VOICE_COMMUNICATION <-> MIC），按实录峰值挑选最佳可用候选。
+     */
+    public static AudioRecord openFallbackAudioRecord(
+            int sampleRate, int excludedSource, java.util.function.BooleanSupplier shouldContinue) {
+        invalidateCachedCandidate();
+        int fallbackSource = excludedSource == MediaRecorder.AudioSource.MIC
+                ? MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                : MediaRecorder.AudioSource.MIC;
+        int bufferBytes = recordBufferBytes();
+        int[][] candidates = {
+                {fallbackSource, INDEX_MASK_4CH, 4, MODE_4CH_MIC23_REF01},
+                {fallbackSource, INDEX_MASK_2CH_MIC, 2, MODE_2CH_DIRECT},
+                {fallbackSource, 0, 1, MODE_MONO},
+        };
+        int[] bestStep = null;
+        int bestPeak = -1;
+        for (int[] step : candidates) {
+            if (shouldContinue != null && !shouldContinue.getAsBoolean()) {
+                return null;
+            }
+            int peak = probeCandidatePeak(step[0], sampleRate, step[1], step[2], bufferBytes, shouldContinue);
+            if (peak > bestPeak) {
+                bestPeak = peak;
+                bestStep = step;
+            }
+        }
+        if (bestStep == null) {
+            return null;
+        }
+        AudioRecord rec = bestStep[1] != 0
+                ? tryBuildIndexMask(bestStep[0], sampleRate, bestStep[1], bestStep[2], bestStep[3], bufferBytes)
+                : openMonoRecord(bestStep[0], sampleRate, bufferBytes);
+        if (rec != null) {
+            if (shouldCacheProbedCandidate(bestPeak)) {
+                cacheWorkingCandidate(sampleRate, bestStep);
+            }
+            Log.i(TAG, "microphone fallback selected source=" + bestStep[0]
+                    + " mask=0x" + Integer.toHexString(bestStep[1])
+                    + " ch=" + bestStep[2] + " peak=" + bestPeak);
+        }
+        return rec;
+    }
+
     static boolean shouldCacheProbedCandidate(int peak) {
-        return peak > 0;
+        // 仅缓存实测达到有效门限(>=64)的路由，杜绝把静音/底噪死通道锁进缓存导致后续通话无声。
+        return peak >= PEAK_THRESHOLD;
+    }
+
+    public static void invalidateCachedCandidate() {
+        cachedWorkingCandidate = null;
+        cachedWorkingSampleRate = 0;
     }
 
     static void cacheWorkingCandidate(int sampleRate, int[] step) {
@@ -532,6 +644,11 @@ public final class MicInputRouter {
             order.add(bestStep1);
         } else if (bestStep2 != null && bestPeak2 >= PEAK_THRESHOLD) {
             order.add(bestStep2);
+        } else if (bestStep1 != null && bestPeak1 == 0 && bestStep2 != null && bestPeak2 > 0) {
+            // 第一组（VOICE_COMMUNICATION）实录为绝对全零，而第二组（MIC）有真实环境底噪/人声时，
+            // 绝不优先打开全零死通道，先试第二组再兜底第一组。
+            order.add(bestStep2);
+            order.add(bestStep1);
         } else {
             if (bestStep1 != null) {
                 order.add(bestStep1);
@@ -560,6 +677,7 @@ public final class MicInputRouter {
             if (rec.getState() == AudioRecord.STATE_INITIALIZED && rec.getChannelCount() == expectedCh) {
                 activeChannels = expectedCh;
                 activeMode = mode;
+                activeSource = source;
                 capture4ch = (mode == MODE_4CH_MIC23_REF01);
                 if (sampleRate != aecSampleRate) {
                     resetAec();
@@ -615,6 +733,7 @@ public final class MicInputRouter {
         }
         activeChannels = Math.max(1, rec.getChannelCount());
         activeMode = MODE_MONO;
+        activeSource = source;
         capture4ch = false;
         route(rec);
         return rec;
@@ -622,8 +741,16 @@ public final class MicInputRouter {
 
     /** 22hs5play 同款短暂实录峰值探测：丢弃第 1 帧，测 2 帧最大振幅，避免初始化成功但吐全零静音。 */
     private static int probeCandidatePeak(
-            int source, int sampleRate, int indexMask, int expectedCh, int baseBufferBytes) {
+            int source,
+            int sampleRate,
+            int indexMask,
+            int expectedCh,
+            int baseBufferBytes,
+            java.util.function.BooleanSupplier shouldContinue) {
         if (Build.VERSION.SDK_INT < 23 || expectedCh <= 0) {
+            return -1;
+        }
+        if (shouldContinue != null && !shouldContinue.getAsBoolean()) {
             return -1;
         }
         AudioRecord rec = null;
@@ -644,17 +771,19 @@ public final class MicInputRouter {
             if (rec.getState() != AudioRecord.STATE_INITIALIZED || rec.getChannelCount() != expectedCh) {
                 return -1;
             }
-            route(rec);
             rec.startRecording();
             if (rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
                 return -1;
             }
             byte[] block = new byte[expectedCh * 640];
-            readProbeBlock(rec, block); // discard first warmup frame
+            readProbeBlock(rec, block, shouldContinue); // discard first warmup frame
             int totalBytes = 0;
             int maxPeak = 0;
             for (int r = 0; r < 2; r++) {
-                int n = readProbeBlock(rec, block);
+                if (shouldContinue != null && !shouldContinue.getAsBoolean()) {
+                    return -1;
+                }
+                int n = readProbeBlock(rec, block, shouldContinue);
                 if (n > 0) {
                     totalBytes += n;
                     int p = measureMicPeak(block, n, expectedCh);
@@ -682,10 +811,15 @@ public final class MicInputRouter {
         }
     }
 
-    private static int readProbeBlock(AudioRecord rec, byte[] dst) throws InterruptedException {
+    private static int readProbeBlock(
+            AudioRecord rec, byte[] dst, java.util.function.BooleanSupplier shouldContinue)
+            throws InterruptedException {
         long deadline = android.os.SystemClock.elapsedRealtime() + 100L;
         int off = 0;
         while (off < dst.length && android.os.SystemClock.elapsedRealtime() < deadline) {
+            if (shouldContinue != null && !shouldContinue.getAsBoolean()) {
+                return 0;
+            }
             int n = Build.VERSION.SDK_INT >= 23
                     ? rec.read(dst, off, dst.length - off, AudioRecord.READ_NON_BLOCKING)
                     : rec.read(dst, off, dst.length - off);
@@ -737,33 +871,43 @@ public final class MicInputRouter {
         resetAec();
         activeChannels = 1;
         activeMode = MODE_MONO;
+        activeSource = MediaRecorder.AudioSource.VOICE_COMMUNICATION;
         capture4ch = false;
     }
 
-    /** Called after every AudioRecord construction. */
+    /**
+     * 仅当前归属令牌对应的 MicrophoneUplink 允许释放全局静态焦点与通道状态，
+     * 防止旧线程收尾晚于新通话线程时误释放新通话的 source=7 焦点或破坏 4ch 降混状态。
+     */
+    public static void onCaptureReleased(long ownerToken) {
+        if (!isCaptureOwner(ownerToken)) {
+            Log.i(TAG, "ignoring stale mic release token=" + ownerToken + " active=" + activeCaptureOwner);
+            return;
+        }
+        onCaptureReleased();
+    }
+
+    public static void resetAec(long ownerToken) {
+        if (!isCaptureOwner(ownerToken)) {
+            return;
+        }
+        resetAec();
+    }
+
+    /**
+     * 对齐商家 bf.java:243：不再强制调用 AudioRecord.setPreferredDevice() 干扰车机 AudioPolicy 选路，
+     * 仅读取并记录实际 getRoutedDevice() 用于诊断统计。
+     */
     public static void route(AudioRecord record) {
-        if (record == null || app == null || Build.VERSION.SDK_INT < 23) return;
+        if (record == null || app == null || Build.VERSION.SDK_INT < 24) return;
         try {
-            AudioManager manager = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
-            if (manager == null) return;
-            AudioDeviceInfo selected = pick(manager);
-            if (selected == null) {
-                Log.i(TAG, "no preferred input device; keep default");
-                return;
-            }
-            boolean accepted = record.setPreferredDevice(selected);
-            String routed = "api<24";
-            if (Build.VERSION.SDK_INT >= 24) {
-                AudioDeviceInfo actual = record.getRoutedDevice();
-                routed = actual == null ? "null" : actual.getType() + "/"
-                        + actual.getAddress() + "/" + actual.getProductName();
-                // 参照实现 yc2.u：Microphone: stats 行里的 routedDeviceType
-                routedDeviceType = actual == null ? null : Integer.valueOf(actual.getType());
-            }
-            Log.i(TAG, "input accepted=" + accepted + " want=" + describe(selected)
-                    + " routed=" + routed);
+            AudioDeviceInfo actual = record.getRoutedDevice();
+            routedDeviceType = actual == null ? null : Integer.valueOf(actual.getType());
+            String routed = actual == null ? "null" : actual.getType() + "/"
+                    + actual.getAddress() + "/" + actual.getProductName();
+            Log.i(TAG, "input routed=" + routed);
         } catch (Throwable failure) {
-            Log.w(TAG, "input route failed", failure);
+            Log.w(TAG, "input routed inspect failed", failure);
         }
     }
 

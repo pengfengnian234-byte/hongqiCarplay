@@ -48,6 +48,19 @@ internal fun isMicPacketFlowHealthy(
 internal fun shouldRebuildCaptureAfterRound(running: Boolean, focusChanged: Boolean, focusRegained: Boolean): Boolean =
     running && focusChanged && focusRegained
 
+/**
+ * 实车通话期连续读到全零 PCM（持续约 1.2s）且从未见过任何非零采样时，
+ * 判定当前硬件/音频源路由被车机 DSP 静音，触发向备用采集源（VOICE_COMMUNICATION <-> MIC）无感自愈切换。
+ */
+internal const val ZERO_PCM_FALLBACK_READ_THRESHOLD = 60
+
+internal fun shouldTriggerZeroPcmFallback(
+    consecutiveZeroReads: Int,
+    anyNonZeroSeen: Boolean,
+    alreadySwitched: Boolean,
+    thresholdReads: Int = ZERO_PCM_FALLBACK_READ_THRESHOLD,
+): Boolean = !anyNonZeroSeen && !alreadySwitched && consecutiveZeroReads >= thresholdReads
+
 private const val MIC_STATS_INTERVAL_NS = 5_000_000_000L
 private const val MIC_EMPTY_READ_SLEEP_MS = 5L
 private const val MICROPHONE_TAG = "xcertplay-usb"
@@ -264,7 +277,7 @@ internal class MicrophoneWorker {
         } ?: return
         if (worker === Thread.currentThread()) return
         try {
-            worker.join(500L)
+            worker.join(1_500L)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
@@ -281,6 +294,7 @@ internal class MicrophoneUplink(
 ) : Closeable {
     private val microphoneGainPercent = MicrophoneGain.sanitize(microphoneGainPercent)
     private val running = MicrophoneWorker()
+    @Volatile private var captureOwnerToken: Long = 0L
     private val firstPacketLogged = AtomicBoolean(false)
     private val packetsSent = AtomicLong(0L)
     @Volatile private var startNs: Long = 0L
@@ -344,6 +358,7 @@ internal class MicrophoneUplink(
         try {
             startNs = System.nanoTime()
             MicInputRouter.init(context)
+            captureOwnerToken = MicInputRouter.beginCaptureOwner()
             if (!MicInputRouter.acquireRecordFocusWithGate(5_000L)) {
                 // 参照实现 t61.b()：焦点 5s 内未授予/被取消 → 不采集、不建 recorder、不发静音帧
                 Log.w(TAG, "microphone focus unavailable/cancelled after bounded wait; no capture")
@@ -383,6 +398,13 @@ internal class MicrophoneUplink(
         check(MicInputRouter.isRecordFocusCurrent(focusEpoch)) { "microphone recording focus is not granted" }
         check(running.get())
         audioModeLease = MicrophoneAudioMode.acquire(context)
+        runCatching {
+            val am = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            if (am != null && am.isMicrophoneMute) {
+                Log.w(TAG, "system microphone was muted before CarPlay call; unmuting")
+                am.isMicrophoneMute = false
+            }
+        }
         progressFrames = 0
         progressCaptureBytes = 0
         emptyEncodedFramesTotal = 0
@@ -403,6 +425,9 @@ internal class MicrophoneUplink(
         speexAec = null
         aecRefBuffer = null
 
+        val shouldContinue = java.util.function.BooleanSupplier {
+            running.get() && MicInputRouter.isRecordFocusCurrent(focusEpoch)
+        }
         val nextRecorder = try {
             MicInputRouter.init(context)
             MicInputRouter.buildBestAudioRecord(
@@ -410,6 +435,7 @@ internal class MicrophoneUplink(
                 MICROPHONE_CAPTURE_RATE_HZ,
                 AudioFormat.CHANNEL_IN_MONO,
                 captureFrameBytes * 4,
+                shouldContinue,
             )
         } catch (_: Exception) {
             openMicrophoneRecorder(MICROPHONE_CAPTURE_RATE_HZ, captureFrameBytes * 4)
@@ -461,7 +487,8 @@ internal class MicrophoneUplink(
         } catch (_: Throwable) {
         }
         val frame = ByteArray(config.samplesPerPacket * BYTES_PER_SAMPLE)
-        val readBuffer = ByteArray(MicInputRouter.readBufferBytes(captureFrameBytes))
+        var currentRecorder = activeRecorder
+        var readBuffer = ByteArray(MicInputRouter.readBufferBytes(captureFrameBytes))
         val resampler = if (config.sampleRate == captureRate) {
             null
         } else {
@@ -469,7 +496,12 @@ internal class MicrophoneUplink(
         }
         val counters = this.counters
         var filled = 0
+        var anyNonZeroSeen = false
+        var consecutiveZeroReads = 0
+        var zeroPcmFallbackAttempted = false
+        val ownerToken = captureOwnerToken
         MicInputRouter.setFocusCallbacks(
+            ownerToken,
             Runnable {
                 // 参照实现 c33.e(false, i == -1) → td case 16（td.java:99-106）：未授予时停掉所有录音器，阻塞中的 read 随之返回。
                 Log.i(TAG, "microphone record focus lost; stopping capture")
@@ -477,7 +509,7 @@ internal class MicrophoneUplink(
                     IncidentArchiveManager.CAT_CALL,
                     "mic record focus lost; capture stopped",
                 )
-                runCatching { activeRecorder.stop() }
+                runCatching { currentRecorder.stop() }
             },
             Runnable {
                 Log.i(TAG, "microphone record focus regained")
@@ -495,7 +527,7 @@ internal class MicrophoneUplink(
                     return true
                 }
                 stats.onReadStart(System.nanoTime())
-                val rawCount = activeRecorder.read(
+                val rawCount = currentRecorder.read(
                     readBuffer,
                     0,
                     readBuffer.size,
@@ -521,6 +553,50 @@ internal class MicrophoneUplink(
                     continue
                 }
                 if (!MicInputRouter.isRecordFocusCurrent(focusEpoch)) return true
+
+                if (!anyNonZeroSeen) {
+                    val rawPeak = MicInputRouter.measureMicPeak(readBuffer, rawCount, MicInputRouter.activeChannelCount())
+                    if (rawPeak > 0) {
+                        anyNonZeroSeen = true
+                        consecutiveZeroReads = 0
+                    } else {
+                        consecutiveZeroReads++
+                        if (shouldTriggerZeroPcmFallback(consecutiveZeroReads, anyNonZeroSeen, zeroPcmFallbackAttempted)) {
+                            zeroPcmFallbackAttempted = true
+                            val failedSource = MicInputRouter.activeSource()
+                            Log.w(
+                                TAG,
+                                "microphone live zero-PCM for $consecutiveZeroReads reads on source=$failedSource; switching fallback source",
+                            )
+                            val fallbackRec = MicInputRouter.openFallbackAudioRecord(
+                                captureRate,
+                                failedSource,
+                                java.util.function.BooleanSupplier {
+                                    running.get() && MicInputRouter.isRecordFocusCurrent(focusEpoch)
+                                },
+                            )
+                            if (fallbackRec != null) {
+                                runCatching { currentRecorder.stop() }
+                                runCatching { currentRecorder.release() }
+                                trackedRecorders.remove(currentRecorder)
+                                currentRecorder = fallbackRec
+                                recorder = fallbackRec
+                                trackedRecorders.add(fallbackRec)
+                                attachHardwareEffectsIfNeeded(fallbackRec)
+                                fallbackRec.startRecording()
+                                if (fallbackRec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                                    readBuffer = ByteArray(MicInputRouter.readBufferBytes(captureFrameBytes))
+                                    consecutiveZeroReads = 0
+                                    Log.i(
+                                        TAG,
+                                        "microphone switched to fallback source=${MicInputRouter.activeSource()} ch=${MicInputRouter.activeChannelCount()}",
+                                    )
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // 参照实现 media/a.java:732 → gx.a() → cd2.java:81 mn.g：先降混/回声消除，再对单声道输出乘增益。
                 val count = applyDownmixThenCaptureGain(readBuffer, rawCount, microphoneGainPercent)
@@ -573,7 +649,7 @@ internal class MicrophoneUplink(
             }
             return !focusCurrent
         } finally {
-            MicInputRouter.setFocusCallbacks(null, null)
+            MicInputRouter.setFocusCallbacks(ownerToken, null, null)
         }
     }
 
@@ -716,14 +792,14 @@ internal class MicrophoneUplink(
             // Best effort.
         }
         if (releaseRecordFocus) {
-            runCatching { MicInputRouter.onCaptureReleased() }
+            runCatching { MicInputRouter.onCaptureReleased(captureOwnerToken) }
             // 参照实现 t61.java:185-239：工作线程收尾（录音器已释放、焦点已放弃）写一行 stopped，
             // 进诊断事件环、诊断开关打开时再打 logcat
             writeMicrophoneDiagnostic("microphone worker stopped; recorders released before focus abandonment")
             // 必须在 OEM source=7 录音焦点真实放弃之后通知宿主恢复媒体焦点，避免挂断/松手瞬间与车机仲裁竞态。
             runCatching { onReleased() }
         } else {
-            runCatching { MicInputRouter.resetAec() }
+            runCatching { MicInputRouter.resetAec(captureOwnerToken) }
         }
     }
 

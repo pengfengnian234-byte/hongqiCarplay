@@ -105,6 +105,7 @@ internal class AudioModeLeaseManager(
     private val readMode: () -> Int,
     private val writeMode: (Int) -> Unit,
     private val communicationMode: Int,
+    private val strictModeVerify: Boolean = true,
 ) {
     private var users = 0
     private var previousMode = 0
@@ -116,8 +117,18 @@ internal class AudioModeLeaseManager(
             previousMode = readMode()
             changedMode = previousMode != communicationMode
             if (changedMode) writeMode(communicationMode)
-            check(readMode() == communicationMode) {
-                "Android communication audio mode was not enabled"
+            val actualMode = readMode()
+            if (actualMode != communicationMode) {
+                if (strictModeVerify) {
+                    error("Android communication audio mode was not enabled")
+                }
+                changedMode = false
+                runCatching {
+                    android.util.Log.w(
+                        "xcertplay-usb",
+                        "communication audio mode request ignored by system (actual=$actualMode); continuing mic capture",
+                    )
+                }
             }
         }
         users++
@@ -149,6 +160,7 @@ internal object MicrophoneAudioMode {
                 readMode = { audioManager.mode },
                 writeMode = { audioManager.mode = it },
                 communicationMode = AudioManager.MODE_IN_COMMUNICATION,
+                strictModeVerify = false,
             ).also { leases = it }
         }
         return manager.acquire()
