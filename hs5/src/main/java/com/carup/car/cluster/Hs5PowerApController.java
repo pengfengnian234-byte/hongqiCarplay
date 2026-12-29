@@ -108,6 +108,7 @@ public final class Hs5PowerApController {
     private static volatile boolean powerOnSeen;
     /** 参照实现 k20.h：stopSoftAp 请求后置位；下个 tick 读到 DISABLED(11) 时打「verified」日志并清位（j20.java:99-105）。 */
     private static volatile boolean stopVerifyPending;
+    private static volatile int restoreAttempts;
 
     private Hs5PowerApController() {
     }
@@ -196,6 +197,7 @@ public final class Hs5PowerApController {
         }
         powerSuspended = false;
         powerOnSeen = true;
+        restoreAttempts = 0;
         long expectedEpoch = AP_EPOCH.incrementAndGet();
         Context app = ctx != null ? ctx.getApplicationContext() : appCtx;
         if (app == null) {
@@ -352,7 +354,13 @@ public final class Hs5PowerApController {
                 return;
             }
         }
-        requestSoftAp(ctx, wm, false);
+        boolean stopped = requestSoftAp(ctx, wm, false);
+        if (!stopped) {
+            // 非 root 3090 等车机无法由本应用关/开系统热点：立刻清除刚写入的 restore 标志，
+            // 防止次日开机/唤醒时 restorePending 永远为 true 把自启动永久锁死。
+            clearRestoreFlag(ctx, "power Wi-Fi: SoftAp stop unsupported on this head unit; clearing restore flag");
+            return;
+        }
         // 参照实现 j20.case0（j20.java:131-133）：k20.f(stop) 后 k20.h = true。
         stopVerifyPending = true;
         nextApActionMs = now + 1_000L;
@@ -373,24 +381,50 @@ public final class Hs5PowerApController {
         nextApActionMs = now + 10_000L;
         WifiManager wm = ctx.getSystemService(WifiManager.class);
         if (wm == null) {
+            clearRestoreFlag(ctx, "power Wi-Fi: WifiManager unavailable; clearing restore flag");
+            notifyKeepAlivePowerReady();
             return;
         }
         Integer state = getWifiApState(wm);
         if (shouldClearRestoreFlag(state)) {
-            SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            if (prefs.edit().remove(KEY_RESTORE).commit()) {
-                restorePending = false;
-                savedConfig = null;
-                Log.i(TAG, "power Wi-Fi: original SoftAp restored and verified (state=" + state + ")");
-            }
+            clearRestoreFlag(ctx, "power Wi-Fi: original SoftAp restored and verified (state=" + state + ")");
+            notifyKeepAlivePowerReady();
             return;
         }
         if (state != null && state == WIFI_AP_STATE_ENABLING) {
             nextApActionMs = now + 1_000L;
             return;
         }
-        requestSoftAp(ctx, wm, true);
+        boolean accepted = requestSoftAp(ctx, wm, true);
+        int attempts = ++restoreAttempts;
+        if (shouldGiveUpRestoreOnFailure(accepted, attempts)) {
+            clearRestoreFlag(ctx, "power Wi-Fi: SoftAp restore unavailable (accepted=" + accepted
+                    + ", attempts=" + attempts + "); clearing restore flag so auto-start proceeds");
+            notifyKeepAlivePowerReady();
+            return;
+        }
         nextApActionMs = now + 1_000L;
+    }
+
+    /** 非 root 车机请求 startSoftAp 立即被拒或连续 2 次重试仍未拉起时放弃阻塞 restorePending，避免永久卡死开机自启。 */
+    public static boolean shouldGiveUpRestoreOnFailure(boolean requestAccepted, int consecutiveAttempts) {
+        return !requestAccepted || consecutiveAttempts >= 2;
+    }
+
+    private static void clearRestoreFlag(Context ctx, String logMsg) {
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        prefs.edit().remove(KEY_RESTORE).commit();
+        restorePending = false;
+        restoreAttempts = 0;
+        savedConfig = null;
+        Log.i(TAG, logMsg);
+    }
+
+    private static void notifyKeepAlivePowerReady() {
+        try {
+            com.carup.car.keepalive.CarUpKeepAliveService.onVehiclePowerOn();
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 参照实现 j20.java:76-82：仅在 SoftAp 确认进入 WIFI_AP_STATE_ENABLED(13) 后才清除 restore 标志。 */
@@ -416,14 +450,14 @@ public final class Hs5PowerApController {
         }
     }
 
-    private static void requestSoftAp(Context ctx, WifiManager wm, boolean enable) {
+    private static boolean requestSoftAp(Context ctx, WifiManager wm, boolean enable) {
         try {
             Object ret = enable
                     ? WifiManager.class.getMethod("startSoftAp", WifiConfiguration.class).invoke(wm, savedConfig)
                     : WifiManager.class.getMethod("stopSoftAp").invoke(wm);
             if (!Boolean.FALSE.equals(ret)) {
                 Log.i(TAG, "power Wi-Fi: " + (enable ? "start" : "stop") + "SoftAp requested");
-                return;
+                return true;
             }
         } catch (Throwable ignored) {
         }
@@ -457,7 +491,7 @@ public final class Hs5PowerApController {
                     if (!finished) {
                         p.destroyForcibly();
                         Log.w(TAG, "power Wi-Fi: root SoftAp call timed out after 3s");
-                        return;
+                        return false;
                     }
                     drainer.join(200L);
                     String out;
@@ -466,6 +500,7 @@ public final class Hs5PowerApController {
                     }
                     boolean ok = BINDER_OK.matcher(out).find();
                     Log.i(TAG, "power Wi-Fi: root Binder " + (enable ? "start" : "stop") + " accepted=" + ok);
+                    return ok;
                 } finally {
                     try { p.destroyForcibly(); } catch (Throwable ignored) {}
                 }
@@ -473,5 +508,6 @@ public final class Hs5PowerApController {
         } catch (Throwable t) {
             Log.w(TAG, "power Wi-Fi: root SoftAp call failed: " + t.getClass().getSimpleName());
         }
+        return false;
     }
 }

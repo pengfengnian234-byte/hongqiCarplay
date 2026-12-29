@@ -124,6 +124,7 @@ public final class CarUpKeepAliveService extends Service {
      * （removeCallbacks 挡不住探测线程里正在跑的那一轮），随后 stopService → onDestroy 清线程。
      */
     private volatile boolean pollersHalted;
+    private volatile boolean pendingBootLaunch;
     private int usbPollCounter = 0;
 
     public static void start(Context ctx) {
@@ -321,8 +322,12 @@ public final class CarUpKeepAliveService extends Service {
             ensureBluetoothEnabledIfWireless("boot");
             Hs5LocalApCoordinator.autoStartLocalApOnce(this);
             // 参照实现 CarPlayKeepAliveService.java:533-534：服务 onCreate 即 g("service start") + c("boot foreground bring-up")，
-            // 不等蓝牙开启；v2 原先要等蓝牙 STATE_ON 后 800ms（或 1200ms 时蓝牙已开）才拉，蓝牙异常时开机不拉。
-            triggerAutoLaunchIfEligible("boot-ready");
+            // 不等蓝牙开启；若此时仍在等待 TX209/SoftAp 恢复解除电源挂起，登记 pendingBootLaunch 待电源就绪立刻补拉。
+            if (!triggerAutoLaunchIfEligible("boot-ready")) {
+                pendingBootLaunch = true;
+            } else {
+                pendingBootLaunch = false;
+            }
         }
         return START_STICKY;
     }
@@ -906,8 +911,17 @@ public final class CarUpKeepAliveService extends Service {
                 awaitingLaunchConfirm,
                 now - lastLaunchMs
         )) {
+            appendKeepAliveLog("host launch skipped (" + reason + "): powerSuspended="
+                    + Hs5VehicleLifecycleGuard.isPowerSuspended()
+                    + " autoStart=" + autoStartOnBoot
+                    + " userDisabled=" + userDisabled
+                    + " hostVisible=" + Hs5VehicleLifecycleGuard.isHostVisible()
+                    + " hasSession=" + Hs5SessionState.hasSession()
+                    + " connecting=" + Hs5SessionState.isConnecting()
+                    + " userStopped=" + Hs5SessionState.isUserStopped());
             return false;
         }
+        pendingBootLaunch = false;
         lastLaunchMs = now;
         return relaunchHost(reason);
     }
@@ -1062,6 +1076,10 @@ public final class CarUpKeepAliveService extends Service {
         lastLaunchMs = 0L;
         Hs5SessionState.setUserStopped(false);
         wakeProbe.reset();
+        if (pendingBootLaunch) {
+            pendingBootLaunch = false;
+            triggerAutoLaunchIfEligible("boot-power-ready");
+        }
         Handler ph = probeHandler;
         if (ph != null) {
             ph.removeCallbacks(probe);

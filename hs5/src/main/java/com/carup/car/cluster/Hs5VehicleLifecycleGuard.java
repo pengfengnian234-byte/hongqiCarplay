@@ -612,28 +612,11 @@ public final class Hs5VehicleLifecycleGuard {
     }
 
     public static void scheduleBootGraceIfNeeded(Activity activity) {
-        if (activity == null) {
-            return;
-        }
-        Activity scheduled = bootGraceHostRef != null ? bootGraceHostRef.get() : null;
-        if (scheduled == activity) {
-            return;
-        }
-        Intent intent = activity.getIntent();
-        if (intent == null) {
-            return;
-        }
-        boolean fromBoot = intent.getBooleanExtra("com.shilapi.xcertplay.extra.AUTO_START", false)
-                || intent.getBooleanExtra("extra_from_boot", false)
-                || intent.getBooleanExtra("from_boot", false);
-        if (!fromBoot) {
-            return;
-        }
-        bootGraceCancelled = false;
-        bootGraceHostRef = new WeakReference<>(activity);
-        registerBootAclReceiver(activity.getApplicationContext());
+        // 对齐商家 CarPlayKeepAliveService：开启「开机自动启动」后开机拉起即保持在前台待连，
+        // 不再 5 秒无蓝牙就 moveTaskToBack(true) 把自己退回后台（否则 3s 确认已停掉 wakeProbe，
+        // 车机冷启蓝牙慢于 5s 时应用退回后台永不再弹回，表现为「没自启」）。
         MAIN.removeCallbacks(BOOT_GRACE_TASK);
-        MAIN.postDelayed(BOOT_GRACE_TASK, 5000L);
+        unregisterBootAclReceiver();
     }
 
     private static void registerBootAclReceiver(final Context app) {
@@ -1101,25 +1084,36 @@ public final class Hs5VehicleLifecycleGuard {
         }
         final boolean needReconnect = resumeCarPlayOnWake;
         resumeCarPlayOnWake = false;
+        final boolean autoStartOnWake = confirmedIgnitionOn
+                && app.getSharedPreferences(PREFS_CP, Context.MODE_PRIVATE).getBoolean("auto_start_on_boot", true)
+                && !app.getSharedPreferences(com.carup.car.keepalive.CarUpKeepAliveService.PREFS, Context.MODE_PRIVATE)
+                        .getBoolean("user_disabled", false);
         MAIN.postDelayed(() -> {
             if (needReconnect) {
                 if (Hs5SessionState.getHostCallbacks() != null) {
                     Hs5SessionState.requestRestart(reason);
                 } else {
-                    try {
-                        Intent launch = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
-                        if (launch != null) {
-                            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                            app.startActivity(launch);
-                            Log.i(TAG, "vehicle power wake -> relaunched headless host activity");
-                        }
-                    } catch (Throwable ignored) {
-                    }
+                    launchHostFromPowerWake(app, "vehicle power wake -> relaunched headless host activity");
                 }
+            } else if (autoStartOnWake && !hostVisible) {
+                // 车机过夜休眠（STR，TX209 0->1）唤醒且开启「开机自启」时，即使熄火前已断开/退后台也自动拉回前台
+                launchHostFromPowerWake(app, "vehicle ignition wake -> auto-launched host activity");
             }
         }, 600L);
+    }
+
+    private static void launchHostFromPowerWake(Context app, String logMessage) {
+        try {
+            Intent launch = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                app.startActivity(launch);
+                Log.i(TAG, logMessage);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void disableBtIfOn(Context ctx, String reason) {
