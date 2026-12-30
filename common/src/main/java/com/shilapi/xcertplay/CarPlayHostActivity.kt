@@ -833,6 +833,11 @@ class CarPlayHostActivity : ComponentActivity() {
     private var userLeftReconnectToHome by mutableStateOf(false)
     private var handshakeResetInProgress by mutableStateOf(false)
     private var startAfterHandshakeReset = false
+    private var homeBluetoothEnabled by mutableStateOf(true)
+    private var settingsExpandHotspotOnOpen by mutableStateOf(false)
+    private var settingsOpenHotspotEditorOnOpen by mutableStateOf(false)
+    private var settingsPermissionReturnGate: HostLifecyclePolicy.ConnectPermissionGate? = null
+    private var pendingSwitchIphoneTarget by mutableStateOf<Pair<String, String>?>(null)
     private var pendingReconnectAfterMenu = false
     private var restartGeneration = 0
     private var reconnectScheduled = false
@@ -1261,13 +1266,14 @@ class CarPlayHostActivity : ComponentActivity() {
                             Hs5DevicePolicy.setAutoApEnabled(this@CarPlayHostActivity, false)
                         }
                         hs5AutoApError = error
+                        val friendlyErr = com.shilapi.xcertplay.ui.home.CarUpConnectionErrorMapper.mapAutoApError(error)
                         Toast.makeText(
                             this@CarPlayHostActivity,
-                            if (hs5Exclusive) "车机热点暂未就绪，将自动重试：$error" else "热点启动失败，自启 AP 已关闭：$error",
+                            if (hs5Exclusive) "车机热点暂未就绪，将自动重试：$friendlyErr" else "热点启动失败，自启 AP 已关闭：$friendlyErr",
                             Toast.LENGTH_LONG,
                         ).show()
                         if (!menuOpen && !mainStreamActive && wirelessEnabled && controller == null) {
-                            setConnectionStage(error)
+                            setConnectionStage(friendlyErr)
                         }
                     }
                 }
@@ -1362,15 +1368,17 @@ class CarPlayHostActivity : ComponentActivity() {
             "Host started; MFI target=${mfiTargetLabel(mfiTarget)}; " +
                 "transport=${if (wirelessEnabled) "wireless" else "wired"}",
         )
-        // 参照实现 onCreate:3209-3217：没有悬浮窗权限时启动即显示引导面板；开屏动画播放期间延后到动画结束再显示
-        if (HongqiSplashOverlay.isShowing()) {
-            HongqiSplashOverlay.runAfterSplash {
-                showStartupOverlayPermissionGuide()
+        // 参照实现 onCreate:3209-3217：没有悬浮窗权限时启动即显示引导面板；开屏动画播放期间延后到动画结束再显示。
+        // 两个引导弹窗串行衔接（悬浮窗关闭后再检查连接权限），避免首次安装双弹窗叠压。
+        val runStartupGuides = {
+            if (!showStartupOverlayPermissionGuide { showStartupPermissionGuideIfNeeded() }) {
                 showStartupPermissionGuideIfNeeded()
             }
+        }
+        if (HongqiSplashOverlay.isShowing()) {
+            HongqiSplashOverlay.runAfterSplash { runStartupGuides() }
         } else {
-            showStartupOverlayPermissionGuide()
-            showStartupPermissionGuideIfNeeded()
+            runStartupGuides()
         }
         runCatching {
             com.carup.car.cluster.IncidentArchiveManager.recordEvent(
@@ -1450,7 +1458,9 @@ class CarPlayHostActivity : ComponentActivity() {
         setConnectionStage(HostLifecyclePolicy.missingPermissionStatusHint(gate))
         when (gate) {
             HostLifecyclePolicy.ConnectPermissionGate.NEED_MICROPHONE -> {
-                val permanentlyDenied = !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+                val requestedBefore = getSharedPreferences("carup_ui_hints", Context.MODE_PRIVATE)
+                    .getBoolean("mic_perm_requested", false)
+                val permanentlyDenied = requestedBefore && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
                 showMicrophonePermissionDialog(permanentlyDenied)
             }
             HostLifecyclePolicy.ConnectPermissionGate.NEED_WIRELESS -> showMissingWirelessPermissionDialog()
@@ -1460,32 +1470,41 @@ class CarPlayHostActivity : ComponentActivity() {
         }
     }
 
-    /** 参照实现 onCreate:3209-3217：没有悬浮窗权限时启动即显示引导面板，每个 Activity 实例一次。 */
-    private fun showStartupOverlayPermissionGuide() {
-        if (isFinishing || isDestroyed) return
+    /** 参照实现 onCreate:3209-3217：没有悬浮窗权限时启动即显示引导面板，每个 Activity 实例一次；返回 true 表示已弹出。 */
+    private fun showStartupOverlayPermissionGuide(onDismissed: (() -> Unit)? = null): Boolean {
+        if (isFinishing || isDestroyed) return false
         if (!HostLifecyclePolicy.showStartupOverlayGuide(
                 Settings.canDrawOverlays(this), overlayGuideShownThisInstance)
         ) {
-            return
+            return false
         }
         overlayGuideShownThisInstance = true
-        showOverlayPermissionGuide()
+        return showOverlayPermissionGuide(onDismissed)
     }
 
     /** 悬浮窗权限引导面板（参照实现 d3，文案取参照实现原文）：启动时自动显示，设置入口也可手动打开。 */
-    private fun showOverlayPermissionGuide() {
-        if (Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)) return
-        try {
+    private fun showOverlayPermissionGuide(onDismissed: (() -> Unit)? = null): Boolean {
+        if (Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)) return false
+        return try {
+            var openedSettings = false
             android.app.AlertDialog.Builder(this)
                 .setTitle("还差一步：允许“显示在其他应用上层”")
                 .setMessage("开机后自动把 CarPlay 界面拉到前台、以及 CarPlay 里的“红旗”返回悬浮球，在 Android 9 上只对拿到这个权限的应用放行。\n没有它：开机只有提示，主界面不会自己弹出来。\n\n点「去开启」会跳到系统设置里的这个开关，打开即可 —— 不需要连电脑。")
                 .setPositiveButton("去开启") { _, _ ->
+                    openedSettings = true
                     overlayPermissionRequested = true
                     openOverlayPermissionSettings()
                 }
                 .setNegativeButton("暂不", null)
+                .setOnDismissListener {
+                    if (!openedSettings && !isFinishing && !isDestroyed) {
+                        onDismissed?.invoke()
+                    }
+                }
                 .show()
+            true
         } catch (_: Throwable) {
+            false
         }
     }
 
@@ -1816,6 +1835,12 @@ class CarPlayHostActivity : ComponentActivity() {
         if (awaitingMicrophonePermission || micPermissionDialog?.isShowing == true) return
         lastMicRationaleBeforeLaunch = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
         lastMicRequestLaunchedAtMs = SystemClock.elapsedRealtime()
+        runCatching {
+            getSharedPreferences("carup_ui_hints", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("mic_perm_requested", true)
+                .apply()
+        }
         awaitingMicrophonePermission = true
         setConnectionStage("等待授予麦克风权限…")
         microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -1850,7 +1875,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 }
             if (permanentlyDenied) {
                 builder.setPositiveButton("前往权限设置") { _, _ ->
-                    openAppPermissionSettings()
+                    openAppPermissionSettings(HostLifecyclePolicy.ConnectPermissionGate.NEED_MICROPHONE)
                 }
                 builder.setNeutralButton("稍后再说") { _, _ ->
                     micPromptDismissedUntilUserConnect = true
@@ -1862,7 +1887,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     requestMicrophonePermissionForConnect()
                 }
                 builder.setNeutralButton("前往权限设置") { _, _ ->
-                    openAppPermissionSettings()
+                    openAppPermissionSettings(HostLifecyclePolicy.ConnectPermissionGate.NEED_MICROPHONE)
                 }
             }
             micPermissionDialog = builder.show()
@@ -1876,17 +1901,38 @@ class CarPlayHostActivity : ComponentActivity() {
         if (isFinishing || isDestroyed || hasRequiredWirelessPermissions()) return
         if (micPermissionDialog?.isShowing == true) return
         try {
-            micPermissionDialog = android.app.AlertDialog.Builder(this)
+            val requestedBefore = getSharedPreferences("carup_ui_hints", Context.MODE_PRIVATE)
+                .getBoolean("wireless_perm_requested", false)
+            val builder = android.app.AlertDialog.Builder(this)
                 .setTitle("需要蓝牙与附近设备权限")
                 .setMessage(
                     "无线连接 CarPlay 需要蓝牙与附近设备/定位权限。\n\n" +
-                        "请点击「前往权限设置」开启对应权限后返回，系统将自动继续连接。",
+                        if (requestedBefore) {
+                            "请点击「前往权限设置」开启对应权限后返回，系统将自动继续连接。"
+                        } else {
+                            "请点击「立即授权」并选择允许；若系统未弹窗，也可点「前往权限设置」手动开启。"
+                        },
                 )
-                .setPositiveButton("前往权限设置") { _, _ ->
-                    openAppPermissionSettings()
-                }
                 .setNegativeButton("暂不", null)
-                .show()
+            if (requestedBefore) {
+                builder.setPositiveButton("前往权限设置") { _, _ ->
+                    openAppPermissionSettings(HostLifecyclePolicy.ConnectPermissionGate.NEED_WIRELESS)
+                }
+            } else {
+                builder.setPositiveButton("立即授权") { _, _ ->
+                    runCatching {
+                        getSharedPreferences("carup_ui_hints", Context.MODE_PRIVATE)
+                            .edit()
+                            .putBoolean("wireless_perm_requested", true)
+                            .apply()
+                    }
+                    requestWirelessPermissions()
+                }
+                builder.setNeutralButton("前往权限设置") { _, _ ->
+                    openAppPermissionSettings(HostLifecyclePolicy.ConnectPermissionGate.NEED_WIRELESS)
+                }
+            }
+            micPermissionDialog = builder.show()
         } catch (error: Throwable) {
             Log.w(TAG, "showMissingWirelessPermissionDialog failed", error)
         }
@@ -1913,14 +1959,39 @@ class CarPlayHostActivity : ComponentActivity() {
         if (isFinishing || isDestroyed || hasFineLocationPermission()) return
         if (micPermissionDialog?.isShowing == true) return
         try {
-            micPermissionDialog = android.app.AlertDialog.Builder(this)
+            val requestedBefore = getSharedPreferences("carup_ui_hints", Context.MODE_PRIVATE)
+                .getBoolean("location_perm_requested", false)
+            val builder = android.app.AlertDialog.Builder(this)
                 .setTitle("需要定位权限")
-                .setMessage("当前已开启位置上报，请点击「前往权限设置」开启定位权限后返回，或在设置中关闭位置上报。")
-                .setPositiveButton("前往权限设置") { _, _ ->
-                    openAppPermissionSettings()
+                .setMessage("当前已开启位置上报，需要定位权限；若不需要向 CarPlay 上报车机定位，可直接点「关闭位置上报」。")
+                .setNegativeButton("关闭位置上报") { _, _ ->
+                    locationReportingEnabled = false
+                    AirPlayPersistence.saveLocationReportingEnabled(this, false)
+                    Toast.makeText(this, "已关闭位置上报，可直接连接 CarPlay", Toast.LENGTH_SHORT).show()
+                    if (userInitiatedConnect && ensureConnectPermissionsReady(fromUserClick = true)) {
+                        maybeStartCarPlay()
+                    }
                 }
-                .setNegativeButton("暂不", null)
-                .show()
+            if (requestedBefore) {
+                builder.setPositiveButton("前往权限设置") { _, _ ->
+                    openAppPermissionSettings(HostLifecyclePolicy.ConnectPermissionGate.NEED_LOCATION)
+                }
+                builder.setNeutralButton("暂不", null)
+            } else {
+                builder.setPositiveButton("立即授权") { _, _ ->
+                    runCatching {
+                        getSharedPreferences("carup_ui_hints", Context.MODE_PRIVATE)
+                            .edit()
+                            .putBoolean("location_perm_requested", true)
+                            .apply()
+                    }
+                    requestLocationPermission()
+                }
+                builder.setNeutralButton("前往权限设置") { _, _ ->
+                    openAppPermissionSettings(HostLifecyclePolicy.ConnectPermissionGate.NEED_LOCATION)
+                }
+            }
+            micPermissionDialog = builder.show()
         } catch (error: Throwable) {
             Log.w(TAG, "showMissingLocationPermissionDialog failed", error)
         }
@@ -1933,7 +2004,9 @@ class CarPlayHostActivity : ComponentActivity() {
             val builder = android.app.AlertDialog.Builder(this)
                 .setTitle("缺少热点连接信息")
                 .setMessage("当前为手动热点模式但尚未填写完整的热点名称与密码。请开启车机自启热点，或前往连接设置填写热点信息。")
-                .setPositiveButton("前往连接设置") { _, _ ->
+                .setPositiveButton("填写热点信息") { _, _ ->
+                    settingsExpandHotspotOnOpen = true
+                    settingsOpenHotspotEditorOnOpen = true
                     openSettingsMenu()
                     hongqiSettingsTab = HongqiSettingsTab.CONNECTION
                 }
@@ -2017,30 +2090,56 @@ class CarPlayHostActivity : ComponentActivity() {
         inAppBtPairingOpen = true
     }
 
-    /** 统一处理指定首选 iPhone：保存后若当前未连上主屏，则自动尝试开启蓝牙并连接 CarPlay。 */
+    /** 统一处理指定首选 iPhone：未连主屏直接发起连接；已连主屏切到另一台手机时弹出确认框；仅数据线模式给明确提示。 */
     private fun selectPreferredBluetoothDevice(mac: String, closeMenuIfConnecting: Boolean) {
+        if (mac.isNotBlank() && mainStreamActive && !mac.equals(hs5PreferredBtMac, ignoreCase = true) && !shuttingDown.get()) {
+            val targetName = bondedIphones.firstOrNull { (_, m) -> m.equals(mac, ignoreCase = true) }?.first ?: mac
+            pendingSwitchIphoneTarget = targetName to mac
+            return
+        }
+        applyPreferredBluetoothDevice(mac, closeMenuIfConnecting, forceSwitchActiveSession = false)
+    }
+
+    private fun applyPreferredBluetoothDevice(
+        mac: String,
+        closeMenuIfConnecting: Boolean,
+        forceSwitchActiveSession: Boolean,
+    ) {
         hs5PreferredBtMac = mac
         Hs5DevicePolicy.savePreferredBtMac(this, mac)
         CarPlayController.clearWirelessHandshakeCooldown(mac)
         refreshDeviceInventory()
-        if (mac.isNotBlank() && wirelessEnabled && !mainStreamActive && !shuttingDown.get()) {
-            if (closeMenuIfConnecting && menuOpen) {
-                closeSettingsMenu()
-            }
-            userCancelledConnect = false
-            reconnectExhausted = false
-            userLeftReconnectToHome = false
-            reconnectAttempts = 0
-            reconnectAttemptCount = 0
-            userInitiatedConnect = true
-            if (ensureConnectPermissionsReady(fromUserClick = true)) {
-                if (controller == null) maybeStartCarPlay() else restartCarPlay("Selected preferred phone")
-            }
+        if (mac.isBlank() || shuttingDown.get()) return
+        if (!wirelessEnabled) {
+            Toast.makeText(
+                this,
+                "已设为首选无线 iPhone，切回「自动连接」或「仅无线」后生效",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        if (mainStreamActive && !forceSwitchActiveSession) {
+            return
+        }
+        if (closeMenuIfConnecting && menuOpen) {
+            closeSettingsMenu()
+        }
+        userCancelledConnect = false
+        reconnectExhausted = false
+        userLeftReconnectToHome = false
+        reconnectAttempts = 0
+        reconnectAttemptCount = 0
+        userInitiatedConnect = true
+        if (ensureConnectPermissionsReady(fromUserClick = true)) {
+            if (controller == null) maybeStartCarPlay() else restartCarPlay("Switched preferred phone")
         }
     }
 
-    private fun openAppPermissionSettings() {
+    private fun openAppPermissionSettings(
+        gate: HostLifecyclePolicy.ConnectPermissionGate = HostLifecyclePolicy.ConnectPermissionGate.NEED_MICROPHONE,
+    ) {
         awaitingMicPermissionFromSettings = true
+        settingsPermissionReturnGate = gate
         val launched = runCatching {
             startActivity(
                 Intent(
@@ -2060,7 +2159,13 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         if (!launched) {
             awaitingMicPermissionFromSettings = false
-            Toast.makeText(this, "无法打开系统应用权限页，请在车机设置→应用管理中为红旗车联开启麦克风权限", Toast.LENGTH_LONG).show()
+            settingsPermissionReturnGate = null
+            val permName = when (gate) {
+                HostLifecyclePolicy.ConnectPermissionGate.NEED_WIRELESS -> "蓝牙/附近设备"
+                HostLifecyclePolicy.ConnectPermissionGate.NEED_LOCATION -> "定位"
+                else -> "麦克风"
+            }
+            Toast.makeText(this, "无法打开系统应用权限页，请在车机设置→应用管理中为红旗车联开启${permName}权限", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -2227,13 +2332,25 @@ class CarPlayHostActivity : ComponentActivity() {
             }
         }
         val returnedFromMicSettings = awaitingMicPermissionFromSettings
+        val returnedGate = settingsPermissionReturnGate
+        var returnedGateGranted = false
         if (returnedFromMicSettings) {
             awaitingMicPermissionFromSettings = false
+            settingsPermissionReturnGate = null
+            val wirelessReadyNow = !wirelessEnabled || hasRequiredWirelessPermissions()
+            val vpnReadyNow = wirelessEnabled || vpnReady || CarPlayVpnService.prepare(this) == null
+            val locReadyNow = !locationReportingEnabled || hasFineLocationPermission()
+            returnedGateGranted = when (returnedGate) {
+                HostLifecyclePolicy.ConnectPermissionGate.NEED_WIRELESS -> wirelessReadyNow
+                HostLifecyclePolicy.ConnectPermissionGate.NEED_LOCATION -> locReadyNow
+                HostLifecyclePolicy.ConnectPermissionGate.NEED_VPN -> vpnReadyNow
+                else -> micGranted
+            }
             val allReadyNow = HostLifecyclePolicy.canAutoConnect(
                 microphoneGranted = micGranted,
                 wirelessEnabled = wirelessEnabled,
-                wirelessPermissionsGranted = !wirelessEnabled || hasRequiredWirelessPermissions(),
-                vpnReady = wirelessEnabled || vpnReady || CarPlayVpnService.prepare(this) == null,
+                wirelessPermissionsGranted = wirelessReadyNow,
+                vpnReady = vpnReadyNow,
                 locationReportingEnabled = locationReportingEnabled,
                 locationGranted = hasFineLocationPermission(),
             )
@@ -2242,11 +2359,18 @@ class CarPlayHostActivity : ComponentActivity() {
                 Toast.makeText(this, "权限已开启，正在继续连接 CarPlay", Toast.LENGTH_SHORT).show()
                 userInitiatedConnect = true
                 userCancelledConnect = false
-            } else if (!micGranted) {
-                micPromptDismissedUntilUserConnect = true
-                Toast.makeText(this, "仍未开启麦克风权限，点击连接可重新授权", Toast.LENGTH_LONG).show()
+            } else if (!returnedGateGranted) {
+                if (returnedGate == HostLifecyclePolicy.ConnectPermissionGate.NEED_MICROPHONE || returnedGate == null) {
+                    micPromptDismissedUntilUserConnect = true
+                }
+                val permName = when (returnedGate) {
+                    HostLifecyclePolicy.ConnectPermissionGate.NEED_WIRELESS -> "蓝牙与附近设备"
+                    HostLifecyclePolicy.ConnectPermissionGate.NEED_LOCATION -> "定位"
+                    else -> "麦克风"
+                }
+                Toast.makeText(this, "仍未开启${permName}权限，点击连接可重新授权", Toast.LENGTH_LONG).show()
             } else {
-                Toast.makeText(this, "仍有连接所需权限未开启，请点击「连接 CarPlay」继续授权", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "当前权限已开启，继续完成剩余授权…", Toast.LENGTH_SHORT).show()
             }
         }
         val restartForMicGrant = HostLifecyclePolicy.shouldRestartSessionAfterMicrophoneGrant(
@@ -2273,7 +2397,7 @@ class CarPlayHostActivity : ComponentActivity() {
             HongqiSplashOverlay.runAfterSplash {
                 if (!isFinishing && !isDestroyed) maybeStartCarPlay()
             }
-        } else if (returnedFromMicSettings && micGranted) {
+        } else if (returnedFromMicSettings && returnedGateGranted) {
             if (ensureConnectPermissionsReady(fromUserClick = true)) {
                 maybeStartCarPlay()
             }
@@ -2404,9 +2528,15 @@ class CarPlayHostActivity : ComponentActivity() {
                     Hs5DevicePolicy.detectUsbIphone(app)?.let { Hs5DevicePolicy.formatUsbIphoneName(it) }
                 } else null
                 val adapter = app.getSystemService(BluetoothManager::class.java)?.adapter
+                val btOn = runCatching { adapter?.isEnabled == true }.getOrDefault(false)
                 val paired = runCatching {
                     adapter?.bondedDevices
-                        ?.filter { it.bluetoothClass?.deviceClass == BluetoothClass.Device.PHONE_SMART }
+                        ?.filter { dev ->
+                            dev.bluetoothClass?.deviceClass == BluetoothClass.Device.PHONE_SMART ||
+                                com.shilapi.xcertplay.ui.settings.InAppBluetoothPairingLogic.hasAppleUuid(
+                                    runCatching { dev.uuids?.map { it.uuid.toString() }.orEmpty() }.getOrDefault(emptyList()),
+                                )
+                        }
                         ?.map { dev ->
                             val displayName = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                 runCatching { dev.alias }.getOrNull()
@@ -2424,8 +2554,11 @@ class CarPlayHostActivity : ComponentActivity() {
                 }.getOrDefault(emptyList())
                 mainHandler.post {
                     if (isDestroyed || gen != inventoryGeneration.get()) return@post
+                    homeBluetoothEnabled = btOn
                     detectedUsbIphoneName = usbName
-                    bondedIphones = paired
+                    if (btOn || paired.isNotEmpty()) {
+                        bondedIphones = paired
+                    }
                 }
             }
         }
@@ -5188,6 +5321,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     runOnUiThread {
                         if (!shuttingDown.get() && generation == restartGeneration) {
                             handshakeResetInProgress = false
+                            startAfterHandshakeReset = false
                             maybeStartCarPlay()
                         }
                     }
@@ -5561,6 +5695,9 @@ class CarPlayHostActivity : ComponentActivity() {
             // 之后页面被返回键关掉又重新打开（会话由后台保留）而后台已无 CarPlay 连接时立即应用，见 adoptBackgroundSession()。
             pendingNextConnectionSettings = true
             appendLog("$prefix; resuming existing CarPlay session")
+            if (prefix.contains("自动保存")) {
+                Toast.makeText(this, "设置已保存，部分画质/音频改动将在下次连接生效", Toast.LENGTH_SHORT).show()
+            }
             return
         }
         appendLog(
@@ -6398,6 +6535,8 @@ class CarPlayHostActivity : ComponentActivity() {
                         revision = timelineRevision,
                         statusText = connectionStatus,
                         isConnecting = !mainStreamActive && !userCancelledConnect && !reconnectExhausted && (controller != null || connectStarting),
+                        isResetting = handshakeResetInProgress,
+                        btEnabled = homeBluetoothEnabled,
                         isSessionActive = mainStreamActive,
                         reconnectExhausted = reconnectExhausted,
                         hasUsbHost = hasUsbHost,
@@ -6426,12 +6565,43 @@ class CarPlayHostActivity : ComponentActivity() {
                         lastAttemptFailure = lastAttemptFailure,
                         wirelessHotspotMode = wirelessHotspotMode,
                         onEnableBluetooth = {
-                            if (!ReconnectBackoffPolicy.ensureBtForReconnect(this@CarPlayHostActivity, false)) {
+                            val adapter = runCatching {
+                                getSystemService(BluetoothManager::class.java)?.adapter
+                            }.getOrNull()
+                            if (adapter?.isEnabled == true) {
+                                homeBluetoothEnabled = true
+                                refreshDeviceInventory()
+                                timelineRevision++
+                            } else if (!ReconnectBackoffPolicy.ensureBtForReconnect(this@CarPlayHostActivity, false)) {
                                 openSystemBluetoothSettings()
                             } else {
-                                refreshDeviceInventory()
-                                mainHandler.postDelayed({ refreshDeviceInventory() }, 1200L)
+                                setConnectionStage("正在自动开启车机蓝牙…")
+                                val deadlineMs = SystemClock.elapsedRealtime() + 8_000L
+                                val poll = object : Runnable {
+                                    override fun run() {
+                                        if (shuttingDown.get() || isFinishing || isDestroyed) return
+                                        val nowOn = runCatching { adapter?.isEnabled == true }.getOrDefault(false)
+                                        if (nowOn) {
+                                            homeBluetoothEnabled = true
+                                            refreshDeviceInventory()
+                                            timelineRevision++
+                                            return
+                                        }
+                                        if (SystemClock.elapsedRealtime() < deadlineMs) {
+                                            mainHandler.postDelayed(this, 300L)
+                                        } else {
+                                            openSystemBluetoothSettings()
+                                        }
+                                    }
+                                }
+                                mainHandler.postDelayed(poll, 300L)
                             }
+                        },
+                        onOpenAppPermissions = {
+                            openAppPermissionSettings(
+                                if (wirelessEnabled) HostLifecyclePolicy.ConnectPermissionGate.NEED_WIRELESS
+                                else HostLifecyclePolicy.ConnectPermissionGate.NEED_MICROPHONE,
+                            )
                         },
                         onOpenWifiSettings = ::openSystemWifiSettings,
                         onSelectTransport = { mode ->
@@ -6456,6 +6626,13 @@ class CarPlayHostActivity : ComponentActivity() {
                         onPrimaryCtaClick = {
                             when {
                                 mainStreamActive -> Unit
+                                handshakeResetInProgress -> {
+                                    startAfterHandshakeReset = true
+                                    userCancelledConnect = false
+                                    userInitiatedConnect = true
+                                    connectStarting = true
+                                    setConnectionStage("正在断开上次连接，稍后自动重连…")
+                                }
                                 !userCancelledConnect && !reconnectExhausted && (controller != null || connectStarting || controllerAsyncBuildInFlight) -> cancelPendingConnect()
                                 else -> {
                                     val manualMissing = wirelessEnabled &&
@@ -6468,9 +6645,11 @@ class CarPlayHostActivity : ComponentActivity() {
                                     if (manualMissing) {
                                         Toast.makeText(
                                             this@CarPlayHostActivity,
-                                            "请先在「连接设置」中保存热点名称和密码",
+                                            "请先在「无线热点」中保存热点名称和密码",
                                             Toast.LENGTH_LONG,
                                         ).show()
+                                        settingsExpandHotspotOnOpen = true
+                                        settingsOpenHotspotEditorOnOpen = true
                                         openSettingsMenu()
                                         hongqiSettingsTab = HongqiSettingsTab.CONNECTION
                                     } else {
@@ -6531,6 +6710,7 @@ class CarPlayHostActivity : ComponentActivity() {
                         onOpenVpnSettings = ::openVpnSettings,
                         onRetryAutoAp = ::retryHs5LocalApManually,
                         onOpenConnectionSettings = {
+                            settingsExpandHotspotOnOpen = true
                             openSettingsMenu()
                             hongqiSettingsTab = HongqiSettingsTab.CONNECTION
                         },
@@ -6611,6 +6791,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     } else {
                         "请保持数据线连接稳定，正在自动重连…"
                     },
+                    isWired = !wirelessEnabled,
                     reconnectAttemptCount = reconnectAttemptCount,
                     isHs5SosCapable = hs5IsSosCapable,
                     wifiConflictMessage = null,
@@ -6645,6 +6826,38 @@ class CarPlayHostActivity : ComponentActivity() {
                     onDismiss = { inAppBtPairingOpen = false },
                 )
             }
+            val switchTarget = pendingSwitchIphoneTarget
+            if (switchTarget != null) {
+                val (targetName, targetMac) = switchTarget
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { pendingSwitchIphoneTarget = null },
+                    title = { Text("切换连接的 iPhone") },
+                    text = {
+                        Text("当前正在连接 CarPlay，是否断开当前手机并立即切换到「$targetName」？")
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                pendingSwitchIphoneTarget = null
+                                applyPreferredBluetoothDevice(targetMac, closeMenuIfConnecting = false, forceSwitchActiveSession = false)
+                                Toast.makeText(this@CarPlayHostActivity, "已将「$targetName」设为下次连接首选", Toast.LENGTH_SHORT).show()
+                            },
+                        ) {
+                            Text("仅设为下次首选")
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                pendingSwitchIphoneTarget = null
+                                applyPreferredBluetoothDevice(targetMac, closeMenuIfConnecting = true, forceSwitchActiveSession = true)
+                            },
+                        ) {
+                            Text("立即切换")
+                        }
+                    },
+                )
+            }
         }
     }
 
@@ -6668,6 +6881,12 @@ class CarPlayHostActivity : ComponentActivity() {
             HongqiSettingsScreen(
                 darkMode = darkMode,
                 selectedTab = hongqiSettingsTab,
+                initialExpandHotspot = settingsExpandHotspotOnOpen,
+                initialOpenHotspotEditor = settingsOpenHotspotEditorOnOpen,
+                onConsumedHotspotNavigation = {
+                    settingsExpandHotspotOnOpen = false
+                    settingsOpenHotspotEditorOnOpen = false
+                },
                 onSelectTab = { tab ->
                     hongqiSettingsTab = tab
                     if (tab != HongqiSettingsTab.AUDIO) audioQualityOpen = false
@@ -7037,6 +7256,10 @@ class CarPlayHostActivity : ComponentActivity() {
                     runOnUiThread {
                         if (!shuttingDown.get() && generation == restartGeneration) {
                             handshakeResetInProgress = false
+                            if (startAfterHandshakeReset) {
+                                startAfterHandshakeReset = false
+                                maybeStartCarPlay()
+                            }
                         }
                     }
                 }
@@ -8505,9 +8728,15 @@ class CarPlayHostActivity : ComponentActivity() {
         if (wirelessEnabled == checked) return
         wirelessEnabled = checked
         AirPlayPersistence.saveWirelessEnabled(this, checked)
+        val syncedMode = if (checked) "AUTO" else "WIRED"
+        hs5TransportMode = syncedMode
+        Hs5DevicePolicy.saveTransportMode(this, syncedMode)
+        wirelessPermissionsReady = !wirelessEnabled || hasRequiredWirelessPermissions()
+        if (!wirelessEnabled) {
+            vpnReady = CarPlayVpnService.prepare(this) == null
+        }
         hotspotStatus = HotspotStatus(state = if (wirelessEnabled) "stopped" else "off")
-        appendLog("Wireless CarPlay ${if (wirelessEnabled) "enabled" else "disabled"}; applies on next connection")
-        requestStartupPrerequisites()
+        appendLog("Wireless CarPlay ${if (wirelessEnabled) "enabled" else "disabled"} (mode=$syncedMode); applies on next connection")
     }
 
     private fun onMfiTargetSelected(target: MfiTarget) {

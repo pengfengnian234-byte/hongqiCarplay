@@ -160,6 +160,9 @@ private fun Modifier.settingsSafeInsetsPadding(): Modifier = composed {
 fun HongqiSettingsScreen(
     darkMode: Boolean,
     selectedTab: HongqiSettingsTab,
+    initialExpandHotspot: Boolean = false,
+    initialOpenHotspotEditor: Boolean = false,
+    onConsumedHotspotNavigation: () -> Unit = {},
     onSelectTab: (HongqiSettingsTab) -> Unit,
     isHs5SosCapable: Boolean,
     firmwareLabel: String,
@@ -304,6 +307,9 @@ fun HongqiSettingsScreen(
                     manualHotspotSecurity = manualHotspotSecurity,
                     manualHotspotError = manualHotspotError,
                     manualHotspotConfigured = manualHotspotConfigured,
+                    initialExpandHotspot = initialExpandHotspot,
+                    initialOpenHotspotEditor = initialOpenHotspotEditor,
+                    onConsumedHotspotNavigation = onConsumedHotspotNavigation,
                     onOpenHotspotDialog = { showHotspotDialog = true },
                     onOpenHotspotSystemSettings = onOpenHotspotSystemSettings,
                     wirelessHotspotMode = wirelessHotspotMode,
@@ -1348,6 +1354,9 @@ private fun SimplifiedSettingsHome(
     manualHotspotSecurity: ManualHotspotSecurity,
     manualHotspotError: String?,
     manualHotspotConfigured: Boolean = manualHotspotSsid.isNotBlank(),
+    initialExpandHotspot: Boolean = false,
+    initialOpenHotspotEditor: Boolean = false,
+    onConsumedHotspotNavigation: () -> Unit = {},
     onOpenHotspotDialog: () -> Unit,
     onOpenHotspotSystemSettings: () -> Unit,
     wirelessHotspotMode: WirelessHotspotMode,
@@ -1485,10 +1494,21 @@ private fun SimplifiedSettingsHome(
         }
     }
 
-    // 无线热点默认收起，保持主设置页简洁；仅在热点异常或手动热点未填完整时自动展开引导用户一步处理。
+    // 无线热点默认收起，保持主设置页简洁；仅在热点异常、手动热点未填完整或从首页直达填写时自动展开。
     val hotspotNeedsAttention = hotspotStatusIsError ||
         (!isHs5SosCapable && wirelessHotspotMode == WirelessHotspotMode.MANUAL && needManualFill)
-    var hotspotExpanded by rememberSaveable { mutableStateOf(hotspotNeedsAttention) }
+    var hotspotExpanded by rememberSaveable { mutableStateOf(hotspotNeedsAttention || initialExpandHotspot) }
+    LaunchedEffect(initialExpandHotspot, initialOpenHotspotEditor) {
+        if (initialExpandHotspot) {
+            hotspotExpanded = true
+        }
+        if (initialOpenHotspotEditor) {
+            onOpenHotspotDialog()
+        }
+        if (initialExpandHotspot || initialOpenHotspotEditor) {
+            onConsumedHotspotNavigation()
+        }
+    }
     val hotspotSummaryBadge = when {
         hotspotStatusIsError -> "需处理"
         autoApReady -> "已就绪"
@@ -2481,7 +2501,7 @@ private fun SettingsIphonePickerDialog(
         },
         dismissButton = {
             TextButton(onClick = onOpenSystemBt) {
-                Text("系统蓝牙配对", color = p.textSecondary)
+                Text("配对新 iPhone", color = p.textSecondary)
             }
         },
         confirmButton = {
@@ -2509,6 +2529,7 @@ private fun HotspotEditorDialog(
     var band by remember { mutableStateOf(initialBand) }
     var ch by remember { mutableStateOf(initialChannel.ifBlank { "0" }) }
     var sec by remember { mutableStateOf(initialSecurity) }
+    var validationError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2518,14 +2539,20 @@ private fun HotspotEditorDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = ssid,
-                    onValueChange = { ssid = it },
+                    onValueChange = {
+                        ssid = it
+                        validationError = null
+                    },
                     label = { Text("Wi-Fi 名称 (SSID)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = pass,
-                    onValueChange = { pass = it },
+                    onValueChange = {
+                        pass = it
+                        validationError = null
+                    },
                     label = { Text("Wi-Fi 密码 (8-63 位)") },
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     enabled = sec != ManualHotspotSecurity.OPEN,
@@ -2545,7 +2572,10 @@ private fun HotspotEditorDialog(
                 )
                 OutlinedTextField(
                     value = ch,
-                    onValueChange = { ch = it.filter { c -> c.isDigit() } },
+                    onValueChange = {
+                        ch = it.filter { c -> c.isDigit() }
+                        validationError = null
+                    },
                     label = { Text("热点信道（0=自动，推荐留 0）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -2565,6 +2595,7 @@ private fun HotspotEditorDialog(
                                 .pressFeedback(p, RoundedCornerShape(8.dp), accentBorder = !active) {
                                     band = b
                                     ch = ZeroConfigConnectionPolicy.normalizeManualHotspotChannelForBand(b, ch)
+                                    validationError = null
                                 }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center,
@@ -2581,13 +2612,25 @@ private fun HotspotEditorDialog(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (active) p.accent else p.bgCardAlt)
-                                .pressFeedback(p, RoundedCornerShape(8.dp), accentBorder = !active) { sec = s }
+                                .pressFeedback(p, RoundedCornerShape(8.dp), accentBorder = !active) {
+                                    sec = s
+                                    validationError = null
+                                }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(lbl, color = if (active) Color.White else p.textSecondary, fontSize = 12.sp)
                         }
                     }
+                }
+                validationError?.let { err ->
+                    Text(
+                        text = err,
+                        color = p.accent,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontFamily = LavenderSans,
+                    )
                 }
             }
         },
@@ -2598,8 +2641,25 @@ private fun HotspotEditorDialog(
         },
         confirmButton = {
             TextButton(onClick = {
+                val cleanSsid = ssid.trim()
                 val resolvedPass = if (sec == ManualHotspotSecurity.OPEN) "" else pass
-                onSave(ssid.trim(), resolvedPass, band, ch, sec)
+                val chInt = ch.toIntOrNull() ?: 0
+                val err = when {
+                    cleanSsid.isEmpty() -> "请填写 Wi-Fi 热点名称（SSID）"
+                    cleanSsid.toByteArray(Charsets.UTF_8).size > 32 -> "热点名称过长（最多 32 字节）"
+                    sec != ManualHotspotSecurity.OPEN && resolvedPass.length !in 8..63 ->
+                        "WPA2 热点密码长度需为 8～63 位（当前 ${resolvedPass.length} 位）"
+                    band == ManualHotspotBand.GHZ_2_4 && chInt != 0 && chInt !in 1..14 ->
+                        "2.4 GHz 信道需填 0（自动）或 1～14"
+                    band == ManualHotspotBand.GHZ_5 && chInt != 0 && chInt < 36 ->
+                        "5 GHz 信道需填 0（自动）或 36 及以上"
+                    else -> null
+                }
+                if (err != null) {
+                    validationError = err
+                } else {
+                    onSave(cleanSsid, resolvedPass, band, ch, sec)
+                }
             }) {
                 Text("保存并启用手动热点", color = p.accent, fontWeight = FontWeight.Bold)
             }
@@ -2726,7 +2786,10 @@ private fun AppUpdateDialog(
     }
 
     fun triggerInstall(release: GitHubAppUpdater.ReleaseInfo, apkFile: File, verified: Boolean) {
-        state = UpdateUiState.Installing(release)
+        val isHs5RootInstall = com.carup.car.hs5.Hs5DevicePolicy.isHs5ExclusiveApDevice(ctx)
+        if (isHs5RootInstall) {
+            state = UpdateUiState.Installing(release)
+        }
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 GitHubAppUpdater.installApkPreferRootOnHs5(ctx, apkFile)
@@ -2734,6 +2797,16 @@ private fun AppUpdateDialog(
             when (result) {
                 GitHubAppUpdater.InstallLaunchResult.ROOT_SILENT_INSTALLING -> {
                     state = UpdateUiState.Installing(release)
+                    // 兜底：若静默安装因存储不足或系统异常 22 秒仍未重启应用，自动切回系统安装器入口避免永久转圈
+                    kotlinx.coroutines.delay(22_000L)
+                    if (state is UpdateUiState.Installing) {
+                        state = UpdateUiState.ReadyToInstall(release, apkFile, verified, needsUnknownSources = false)
+                        android.widget.Toast.makeText(
+                            ctx,
+                            "后台静默安装超时，可点击「立即安装」重试或使用系统安装器",
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
                 }
                 GitHubAppUpdater.InstallLaunchResult.LAUNCHED -> {
                     state = UpdateUiState.ReadyToInstall(release, apkFile, verified, needsUnknownSources = false)
@@ -3024,8 +3097,16 @@ private fun AppUpdateDialog(
                     if (s.needsUnknownSources) {
                         TextButton(
                             onClick = {
-                                GitHubAppUpdater.openUnknownSourcesSettings(ctx)
-                                state = s.copy(needsUnknownSources = false)
+                                val opened = GitHubAppUpdater.openUnknownSourcesSettings(ctx)
+                                if (opened) {
+                                    state = s.copy(needsUnknownSources = false)
+                                } else {
+                                    android.widget.Toast.makeText(
+                                        ctx,
+                                        "无法跳转未知来源开关，请在车机设置中为红旗车联允许安装应用",
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                }
                             },
                         ) {
                             Text("去授权", color = p.accent, fontWeight = FontWeight.Bold, fontFamily = LavenderSans)

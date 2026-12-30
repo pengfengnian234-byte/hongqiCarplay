@@ -133,6 +133,8 @@ fun HongqiHomeScreen(
     revision: Int,
     statusText: String,
     isConnecting: Boolean,
+    isResetting: Boolean = false,
+    btEnabled: Boolean? = null,
     isSessionActive: Boolean,
     reconnectExhausted: Boolean,
     hasUsbHost: Boolean,
@@ -167,6 +169,7 @@ fun HongqiHomeScreen(
     wirelessHotspotMode: WirelessHotspotMode = WirelessHotspotMode.WIFI_P2P,
     onEnableBluetooth: () -> Unit = onOpenBluetoothSettings,
     onOpenWifiSettings: () -> Unit = onOpenConnectionSettings,
+    onOpenAppPermissions: (() -> Unit)? = null,
     // 有线 VPN 授权失败时错误卡上的「打开 VPN 设置」。
     onOpenVpnSettings: () -> Unit = {},
     onConnectNow: () -> Unit = onPrimaryCtaClick,
@@ -216,7 +219,7 @@ fun HongqiHomeScreen(
         }.getOrDefault(true)
     }
 
-    val btEnabled = remember(revision, isConnecting, isSessionActive) {
+    val effectiveBtEnabled = btEnabled ?: remember(revision, isConnecting, isSessionActive) {
         runCatching {
             ctx.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
         }.getOrDefault(false)
@@ -283,6 +286,13 @@ fun HongqiHomeScreen(
             actionLabel = "进入 CarPlay",
             action = onPrimaryCtaClick,
         )
+        isResetting -> PrimaryPlan(
+            state = HomeVisualState.CONNECTING,
+            headline = "正在断开上次连接",
+            subtitle = "稍等 1–2 秒清理旧通道，点按钮可排队自动重连。",
+            actionLabel = "排队重新连接",
+            action = onPrimaryCtaClick,
+        )
         isConnecting -> PrimaryPlan(
             state = HomeVisualState.CONNECTING,
             headline = "正在连接 iPhone",
@@ -297,14 +307,14 @@ fun HongqiHomeScreen(
             actionLabel = "连接 CarPlay",
             action = onPrimaryCtaClick,
         )
-        !isWiredActive && !btEnabled -> PrimaryPlan(
+        !isWiredActive && !effectiveBtEnabled -> PrimaryPlan(
             state = HomeVisualState.NEEDS_ACTION,
             headline = "先打开车机蓝牙",
             subtitle = "无线 CarPlay 需要蓝牙找到你的 iPhone。",
             actionLabel = "打开蓝牙",
             action = onEnableBluetooth,
         )
-        !isWiredActive && btEnabled && bondedIphones.isEmpty() -> PrimaryPlan(
+        !isWiredActive && effectiveBtEnabled && bondedIphones.isEmpty() -> PrimaryPlan(
             state = HomeVisualState.NEEDS_ACTION,
             headline = "还没有配对 iPhone",
             subtitle = "用车机蓝牙配对一次，以后上车会自动连接。",
@@ -315,7 +325,7 @@ fun HongqiHomeScreen(
             !autoApError.isNullOrBlank() -> PrimaryPlan(
             state = HomeVisualState.ERROR,
             headline = "车机热点没有打开",
-            subtitle = "点一下重试，系统会重新打开车机热点。",
+            subtitle = CarUpConnectionErrorMapper.mapAutoApError(autoApError),
             actionLabel = "重试打开热点",
             action = onRetryAutoAp,
             secondaryLabel = "查看热点",
@@ -331,19 +341,28 @@ fun HongqiHomeScreen(
             action = onOpenConnectionSettings,
         )
         reconnectExhausted || summary.isError -> {
-            // 按错误码给一个车机端能直达的次级操作；手机侧动作（解锁/信任）不设，底部已有「排查」入口
+            // 按错误码精准给出车机端直达的次级恢复入口（缺权→权限页，蓝牙无应答/未配对→配对弹窗，热点→热点详情，解码→显示设置）
             val errCode = summary.errorCode ?: ""
             val secondary: Pair<String, () -> Unit>? = when {
-                errCode.startsWith("BT") -> "去开蓝牙" to onEnableBluetooth
-                errCode.startsWith("HS") || errCode.startsWith("WL-03") -> "查看热点" to ({ showHotspotInfo = true })
-                errCode.startsWith("WL-02") -> "连接设置" to onOpenConnectionSettings
-                // 有线 VPN 授权 / 通道类的失败：去系统 VPN 设置里看一眼（参照实现 MainActivity.j 的两级兜底）
+                errCode.startsWith("WL-02") || errCode.startsWith("BT-03") ->
+                    "前往授权" to (onOpenAppPermissions ?: onOpenConnectionSettings)
+                errCode.startsWith("BT-04") || errCode.startsWith("WL-04") ->
+                    "配对 / 选手机" to onOpenBluetoothSettings
+                errCode.startsWith("BT") ->
+                    (if (effectiveBtEnabled) "配对 / 选手机" else "打开蓝牙") to
+                        (if (effectiveBtEnabled) onOpenBluetoothSettings else onEnableBluetooth)
+                errCode.startsWith("WL-03") ->
+                    "Wi-Fi 设置" to onOpenWifiSettings
+                errCode.startsWith("HS") || errCode.startsWith("WL-34") ->
+                    "查看热点" to ({ showHotspotInfo = true })
+                errCode.endsWith("DECODE") -> "画面设置" to onOpenDisplaySettings
                 errCode.startsWith("WD-14") -> "打开 VPN 设置" to onOpenVpnSettings
                 else -> null
             }
+            val conciseReason = summary.mappedError?.title?.takeIf { it.isNotBlank() }
             PrimaryPlan(
                 state = HomeVisualState.ERROR,
-                headline = if (isWiredActive) "有线 CarPlay 没连上" else "无线 CarPlay 没连上",
+                headline = conciseReason ?: if (isWiredActive) "有线 CarPlay 没连上" else "无线 CarPlay 没连上",
                 subtitle = summary.mappedError?.nextHint?.takeIf { it.isNotBlank() }
                     ?: "检查 iPhone 的蓝牙和 Wi-Fi 是否打开，然后再试一次。",
                 actionLabel = "重新连接",
@@ -646,7 +665,7 @@ fun HongqiHomeScreen(
         if (showConnectWizard) {
             ConnectWizardDialog(
                 p = p,
-                btEnabled = btEnabled,
+                btEnabled = effectiveBtEnabled,
                 autoApEnabled = autoApEnabled,
                 autoApReady = autoApReady,
                 wirelessHotspotMode = wirelessHotspotMode,
@@ -1566,6 +1585,20 @@ private fun ConnectStepTracker(
             fontFamily = LavenderSans,
             maxLines = 1,
         )
+        if (elapsedSec >= 20) {
+            val slowTip = when {
+                wired -> "等待较久：请确认 iPhone 已解锁、点击了「信任此电脑」，且数据线支持数据传输"
+                stage <= 1 -> "等待较久：请确认 iPhone 蓝牙已开、处于解锁状态且在车机附近"
+                else -> "等待较久：请看 iPhone 是否弹出「使用 CarPlay」授权框，或已开启 Wi-Fi 开关"
+            }
+            Text(
+                text = slowTip,
+                color = p.warn,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                fontFamily = LavenderSans,
+            )
+        }
     }
 }
 
@@ -1605,7 +1638,7 @@ private fun HotspotInfoDialog(
                 val stateDesc = when {
                     autoApReady -> "热点已就绪"
                     autoApStarting -> "正在打开热点…"
-                    !autoApError.isNullOrBlank() -> "热点尚未打开，可以点重试"
+                    !autoApError.isNullOrBlank() -> CarUpConnectionErrorMapper.mapAutoApError(autoApError)
                     isManualSaved -> "手动热点（请确认设备系统热点已开启）"
                     !autoApEnabled && wirelessHotspotMode == WirelessHotspotMode.MANUAL -> "尚未填写手动热点"
                     else -> "热点尚未开启"
@@ -1773,7 +1806,7 @@ private fun IphonePickerDialog(
         },
         dismissButton = {
             TextButton(onClick = onOpenSystemBluetooth) {
-                Text("系统蓝牙配对", color = p.sub, fontFamily = LavenderSans)
+                Text("配对新 iPhone", color = p.sub, fontFamily = LavenderSans)
             }
         },
         confirmButton = {
@@ -2074,11 +2107,11 @@ private fun ConnectWizardDialog(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
                     .background(p.accent)
-                    .clickable(role = Role.Button, onClick = onConnectNow)
+                    .clickable(role = Role.Button, onClick = if (isConnecting) onDismiss else onConnectNow)
                     .padding(horizontal = 18.dp, vertical = 11.dp),
             ) {
                 Text(
-                    text = if (isConnecting) "正在连接中" else "立即连接 CarPlay",
+                    text = if (isConnecting) "查看连接进度" else "立即连接 CarPlay",
                     color = Color.White,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,

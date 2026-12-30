@@ -130,8 +130,10 @@ fun InAppBluetoothPairingDialog(
     }
     var onlyIphone by remember { mutableStateOf(true) }
     var btEnabled by remember { mutableStateOf(adapter?.isEnabled == true) }
+    var btEnableFailed by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var discoverableReady by remember { mutableStateOf(false) }
+    var pendingRemoveItem by remember { mutableStateOf<BtDeviceItem?>(null) }
     var statusMsg by remember { mutableStateOf("正在准备车机蓝牙…") }
     var localName by remember { mutableStateOf(runCatching { adapter?.name }.getOrNull().orEmpty().ifBlank { "红旗车机" }) }
     val rawBonded = remember { mutableStateListOf<BtDeviceItem>() }
@@ -175,12 +177,14 @@ fun InAppBluetoothPairingDialog(
             statusMsg = "正在自动打开车机蓝牙…"
             @Suppress("DEPRECATION")
             val ok = runCatching { a.enable() }.getOrDefault(false)
+            btEnableFailed = !ok
             if (!ok) {
                 statusMsg = "系统限制自动开蓝牙，请点击下方「系统蓝牙」手动开启"
             }
             return
         }
         btEnabled = true
+        btEnableFailed = false
         localName = runCatching { a.name }.getOrNull().orEmpty().ifBlank { "红旗车机" }
         // Android 9 车机直接通过 BLUETOOTH_ADMIN 设为 120 秒可被手机发现，无需跳出系统界面
         val setScanOk = runCatching {
@@ -363,12 +367,17 @@ fun InAppBluetoothPairingDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(statusMsg, color = textMuted, fontSize = 12.5.sp, lineHeight = 17.sp)
-                if (scanning || !btEnabled) {
+                if (scanning || (!btEnabled && !btEnableFailed)) {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
                         color = accent,
                         trackColor = border,
                     )
+                }
+                val hiddenPhoneCount = if (onlyIphone) {
+                    InAppBluetoothPairingLogic.filterAndSort(rawDiscovered, onlyIphone = false, preferredBtMac = preferredBtMac).size - discoveredList.size
+                } else {
+                    0
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
@@ -404,13 +413,7 @@ fun InAppBluetoothPairingDialog(
                                     Text(if (isSelected) "当前首选 · 点击连接" else "点击设为首选并连接", color = if (isSelected) accent else textMuted, fontSize = 11.5.sp)
                                 }
                                 TextButton(
-                                    onClick = {
-                                        runCatching {
-                                            val dev = adapter?.getRemoteDevice(item.address)
-                                            dev?.javaClass?.getMethod("removeBond")?.invoke(dev)
-                                        }
-                                        reloadBonded()
-                                    },
+                                    onClick = { pendingRemoveItem = item },
                                 ) {
                                     Text("移除", color = textMuted, fontSize = 12.sp)
                                 }
@@ -419,12 +422,27 @@ fun InAppBluetoothPairingDialog(
                     }
                     item {
                         HorizontalDivider(color = border, modifier = Modifier.padding(vertical = 2.dp))
-                        Text(
-                            text = if (onlyIphone) "附近可配对 iPhone" else "附近可配对手机",
-                            color = textMuted,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (onlyIphone) "附近可配对 iPhone" else "附近可配对手机",
+                                color = textMuted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (hiddenPhoneCount > 0) {
+                                Text(
+                                    text = "已隐藏 $hiddenPhoneCount 台其他手机 · 点击显示",
+                                    color = accent,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.clickable { onlyIphone = false },
+                                )
+                            }
+                        }
                     }
                     if (discoveredList.isEmpty()) {
                         item {
@@ -498,4 +516,43 @@ fun InAppBluetoothPairingDialog(
             }
         },
     )
+
+    pendingRemoveItem?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveItem = null },
+            containerColor = bg,
+            title = { Text("移除已配对设备？", color = textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                Text(
+                    "确定取消「${target.name}」的蓝牙配对吗？移除后下次需重新配对才能无线连接。",
+                    color = textMuted,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveItem = null }) {
+                    Text("取消", color = textMuted)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRemoveItem = null
+                        val removedOk = runCatching {
+                            val dev = adapter?.getRemoteDevice(target.address)
+                            dev?.javaClass?.getMethod("removeBond")?.invoke(dev) as? Boolean ?: true
+                        }.getOrDefault(false)
+                        if (preferredBtMac.equals(target.address, ignoreCase = true)) {
+                            com.carup.car.hs5.Hs5DevicePolicy.savePreferredBtMac(ctx, "")
+                        }
+                        statusMsg = if (removedOk) "已移除「${target.name}」的蓝牙配对" else "移除失败，请在系统蓝牙中取消配对"
+                        reloadBonded()
+                    },
+                ) {
+                    Text("确认移除", color = accent, fontWeight = FontWeight.Bold)
+                }
+            },
+        )
+    }
 }

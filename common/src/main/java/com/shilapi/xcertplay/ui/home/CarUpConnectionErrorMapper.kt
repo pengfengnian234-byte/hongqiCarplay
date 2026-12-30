@@ -217,12 +217,12 @@ object CarUpConnectionErrorMapper {
         ErrorSpec(
             "WD-23-NODATA", "有线会话已建，但一直没有收到画面数据",
             "AirPlay 会话已启动，但 iPhone 尚未发送视频帧或编码推流卡住。",
-            "关闭重连一次，或在「画质与显示」中关闭 H.265 尝试 30fps。", 23, TransportKind.WIRED,
+            "关闭重连一次，或在「高级设置 → 画面显示」中关闭 H.265 尝试 30fps。", 23, TransportKind.WIRED,
         ),
         ErrorSpec(
             "WD-23-DECODE", "收到了有线画面数据，但解码器未能出帧",
             "车机硬件解码器无法正常解出当前格式的画面流。",
-            "请在「画质与显示」里关闭「H.265 高效视频」改用 H.264，并设 30fps。", 23, TransportKind.WIRED,
+            "请在「高级设置 → 画面显示」里关闭「H.265 高效视频」改用 H.264，并设 30fps。", 23, TransportKind.WIRED,
         ),
         ErrorSpec(
             "WD-23-NOSURFACE", "系统未给画面分配显示图层",
@@ -264,7 +264,7 @@ object CarUpConnectionErrorMapper {
         ErrorSpec(
             "WL-03-MODE-INCOMPAT", "当前 Wi-Fi 模式或 P2P 通道繁忙",
             "Wi-Fi P2P（直连热点）被系统占用或当前无线模式与本机不兼容。",
-            "先在「无线连接配置」开启车机热点自启，或关闭系统热点与 Wi-Fi 重开一次后再连。", 3, TransportKind.WIRELESS,
+            "先在「设置 → 无线热点」开启车机热点自启，或关闭系统热点与 Wi-Fi 重开一次后再连。", 3, TransportKind.WIRELESS,
         ),
         ErrorSpec(
             "WL-04-NO-RFCOMM", "蓝牙握手通道（RFCOMM）打不开",
@@ -309,7 +309,7 @@ object CarUpConnectionErrorMapper {
         ErrorSpec(
             "WL-32-CHANNEL", "热点信道信息缺失或未广播成功",
             "发给 iPhone 的 Wi-Fi 信息里信道异常，或 5GHz 信道未就绪。",
-            "请在「无线连接配置」尝试更换 5GHz 信道（如 149/36）或关闭系统热点冲突。", 32, TransportKind.WIRELESS,
+            "请在「设置 → 无线热点」尝试更换 5GHz 信道（如 149/36）或关闭系统热点冲突。", 32, TransportKind.WIRELESS,
         ),
         ErrorSpec(
             "WL-34-JOIN-WAIT", "正在等待 iPhone 加入车机 Wi-Fi",
@@ -349,7 +349,7 @@ object CarUpConnectionErrorMapper {
         ErrorSpec(
             "WL-37-DECODE", "收到无线画面，但解码器没有出帧",
             "车机对当前 H.265 或高帧率画面解码异常。",
-            "到「画质与显示」关闭「H.265 高效视频」并选 30fps，然后应用重连。", 37, TransportKind.WIRELESS,
+            "到「高级设置 → 画面显示」关闭「H.265 高效视频」并选 30fps，返回后重新连接。", 37, TransportKind.WIRELESS,
         ),
         ErrorSpec(
             "WL-37-NOSURFACE", "画面涂层未就绪（处于后台或被遮挡）",
@@ -366,22 +366,22 @@ object CarUpConnectionErrorMapper {
         ErrorSpec(
             "HS-01-DENIED", "系统拒绝操作热点",
             "当前车机未赋予应用开启系统热点的权限。",
-            "到「无线连接配置」打开车机热点自启，或手动开启系统热点。", 3, TransportKind.WIRELESS,
+            "到「设置 → 无线热点」打开车机热点自启，或手动开启系统热点。", 3, TransportKind.WIRELESS,
         ),
         ErrorSpec(
             "HS-02-PW", "热点密码格式不符合要求",
             "WPA2/WPA3 热点密码长度不足 8 位或超出 63 位，导致校验失败。",
-            "进入「无线连接配置」填写 8～63 位热点密码（或自动自启热点）。", 3, TransportKind.WIRELESS,
+            "进入「设置 → 无线热点」填写 8～63 位热点密码（或自动自启热点）。", 3, TransportKind.WIRELESS,
         ),
         ErrorSpec(
             "HS-03-NAME", "尚未设置有效的热点名称 (SSID)",
             "手动热点模式下热点名称为空或格式无效，无法启动无线通道。",
-            "到「无线连接配置」填写热点名称，或切换为 Wi-Fi P2P / 车机热点自启。", 3, TransportKind.WIRELESS,
+            "到「设置 → 无线热点」填写热点名称，或开启车机热点自启。", 3, TransportKind.WIRELESS,
         ),
         ErrorSpec(
             "HS-04-ROOT", "车机自启热点（dropbear SSH）未通过",
             "车机底座 SSH 自启认证失败或当前设备不是 3110/3090/3092 自启热点固件。",
-            "在「无线连接配置」改用「本地热点 / Wi-Fi Direct」，或使用系统自带热点。", 3, TransportKind.WIRELESS,
+            "在「设置 → 无线热点」检查热点模式，或改用手动系统热点。", 3, TransportKind.WIRELESS,
         ),
         ErrorSpec(
             "HS-05-TIMEOUT", "车机开启 5GHz 热点超时",
@@ -391,7 +391,7 @@ object CarUpConnectionErrorMapper {
         ErrorSpec(
             "HS-06-WRITE", "热点凭据写入配置失败",
             "未能将车机生成的热点名称与密码同步生效。",
-            "请打开「无线连接配置」核对热点信息并点击保存。", 3, TransportKind.WIRELESS,
+            "请打开「设置 → 无线热点」核对热点信息并点击保存。", 3, TransportKind.WIRELESS,
         ),
 
         // Bluetooth (BT-*)
@@ -435,22 +435,22 @@ object CarUpConnectionErrorMapper {
         ErrorSpec(
             "AU-OUT-DECODER", "音频解码器启动失败",
             "AAC/Opus/PCM 音频解码组件初始化失败。",
-            "进入「音频与麦克风」切换音质档位后重连。", 22, TransportKind.WIRELESS,
+            "进入「高级设置 → 音频通话」切换音质档位后重连。", 22, TransportKind.WIRELESS,
         ),
         ErrorSpec(
             "AU-OUT-TRACK", "音频输出通道创建失败",
             "Android AudioTrack 创建或声道配置被车机拒绝。",
-            "请检查「音频与麦克风」的高级声道映射设置并关闭其他音频占用应用。", 22, TransportKind.WIRELESS,
+            "请检查「高级设置 → 音频通话」的高级声道映射设置并关闭其他音频占用应用。", 22, TransportKind.WIRELESS,
         ),
         ErrorSpec(
             "AU-OUT-STREAM-FALLBACK", "音频输出路由已回退默认",
             "指定音频流在此车机上不可用，已自动切回兼容流。",
-            "若有杂音或静音，可在「音频与麦克风」调节声道输出。", 22, TransportKind.WIRELESS,
+            "若有杂音或静音，可在「高级设置 → 音频通话」调节声道输出。", 22, TransportKind.WIRELESS,
         ),
         ErrorSpec(
             "AU-OUT-WRITE", "音频写入车机扬声器异常",
             "音频缓冲向底层写入连续报错或被车机静音抢占。",
-            "建议到「音频与麦克风」开关「请求音频焦点」后再试。", 22, TransportKind.WIRELESS,
+            "建议到「高级设置 → 音频通话」开关「请求音频焦点」后再试。", 22, TransportKind.WIRELESS,
         ),
         ErrorSpec(
             "AU-MIC-NONE", "未检测到车机麦克风",
@@ -460,7 +460,7 @@ object CarUpConnectionErrorMapper {
         ErrorSpec(
             "AU-MIC-INIT", "车机麦克风初始化失败",
             "AudioRecord 以当前采样率初始化失败。",
-            "到「音频与麦克风」切换采样率或关闭车机内置录音通道后再试。", 22, TransportKind.WIRELESS,
+            "到「高级设置 → 音频通话」切换采样率或关闭车机内置录音通道后再试。", 22, TransportKind.WIRELESS,
         ),
         ErrorSpec(
             "AU-MIC-BUSY", "车机麦克风正被其他应用占用",
@@ -480,7 +480,7 @@ object CarUpConnectionErrorMapper {
         ErrorSpec(
             "AU-MIC-READ", "麦克风读取无数据",
             "系统允许录音但未能采集到有效声音样本。",
-            "查看「音频与麦克风」中的麦克风增益测试读数。", 22, TransportKind.WIRELESS,
+            "查看「高级设置 → 音频通话」中的麦克风增益测试读数。", 22, TransportKind.WIRELESS,
         ),
 
         // General / Lost
@@ -534,7 +534,7 @@ object CarUpConnectionErrorMapper {
         return when {
             lower.contains("dropbear") || lower.contains("ssh") || lower.contains("publickey") ||
                 lower.contains("auth fail") || lower.contains("nosuchmethod") || lower.contains("lorg/b") ->
-                "HS-04-ROOT · 车机底座 SSH 自启认证未通过（当前固件不支持或密钥不匹配），可在「无线连接配置」切到 Wi-Fi Direct / 系统热点。"
+                "HS-04-ROOT · 车机底座 SSH 自启认证未通过（当前固件不支持或密钥不匹配），可检查车机固件或改用手动热点。"
             lower.contains("timeout") || lower.contains("timed out") ->
                 "HS-05-TIMEOUT · 车机 5GHz 热点开启超时，请点「重试开启」或打开系统热点。"
             lower.contains("passphrase") || lower.contains("password") ->
@@ -701,7 +701,7 @@ object CarUpConnectionErrorMapper {
             title = "${inferredStep.stepTitle}未能完成",
             reason = "在「${inferredStep.stepTitle}」阶段连接中断或等待超时" +
                 (if (rawShort.isNotEmpty()) "（$rawShort）" else "") +
-                "，可在「连接日志」查看完整报文。",
+                "，可在「连不上？排查」查看完整日志。",
             nextHint = (if (wired) "确认 iPhone 已解锁，拔下数据线重新插入或点击重连。" else "请确认车机蓝牙、Wi-Fi 和 iPhone 无线 CarPlay 已打开，然后点击重连。") +
                 (if (rawShort.isNotEmpty()) " 原始错误：$rawShort" else ""),
             stepNumber = inferredStep.currentStep,

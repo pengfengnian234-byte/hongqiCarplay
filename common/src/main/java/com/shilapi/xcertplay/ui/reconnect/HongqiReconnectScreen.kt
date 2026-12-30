@@ -97,6 +97,7 @@ fun HongqiReconnectScreen(
     phoneName: String,
     statusText: String,
     hintText: String?,
+    isWired: Boolean = false,
     reconnectAttemptCount: Int,
     isHs5SosCapable: Boolean,
     wifiConflictMessage: String?,
@@ -149,7 +150,7 @@ fun HongqiReconnectScreen(
 
     val displayPhone = phoneName.trim().ifBlank { "iPhone" }
     val subtitle = if (retryJustTriggered) "正在发起新一轮重连…" else friendlyReconnectStatus(statusText)
-    val baseHint = sanitizeReconnectHint(hintText) ?: DEFAULT_HINT
+    val baseHint = sanitizeReconnectHint(hintText, isWired) ?: DEFAULT_HINT
     val hint = when {
         reconnectAttemptCount >= 2 && elapsedSeconds >= 5 ->
             "第 $reconnectAttemptCount 次尝试 · 已等待 ${elapsedSeconds} 秒"
@@ -717,7 +718,7 @@ private fun friendlyReconnectStatus(statusText: String): String {
     }
 }
 
-private fun sanitizeReconnectHint(hintText: String?): String? {
+private fun sanitizeReconnectHint(hintText: String?, isWired: Boolean = false): String? {
     val s = hintText?.trim().orEmpty()
     if (s.isEmpty()) return null
     val lower = s.lowercase(Locale.ROOT)
@@ -726,7 +727,11 @@ private fun sanitizeReconnectHint(hintText: String?): String? {
         "hevc", "error", "fail", "timeout", "exception", "ssid", "tcp",
     )
     return if (technical.any { lower.contains(it) } || s.length > 34) {
-        "请保持 iPhone 蓝牙与 Wi-Fi 开启，并留在车机附近。"
+        if (isWired) {
+            "请检查数据线连接并解锁 iPhone，稍候会自动重连。"
+        } else {
+            "请保持 iPhone 蓝牙与 Wi-Fi 开启，并留在车机附近。"
+        }
     } else {
         s
     }
