@@ -343,17 +343,24 @@ class CarPlayHostActivity : ComponentActivity() {
             )
             updateHotspotStatusBlock()
             if (wirelessPermissionsReady) {
+                if (openBtPairingAfterPermission) {
+                    openBtPairingAfterPermission = false
+                    inAppBtPairingOpen = true
+                    return@registerForActivityResult
+                }
                 if (!menuOpen && (!userInitiatedConnect || ensureConnectPermissionsReady(fromUserClick = true))) {
                     maybeStartCarPlay()
                 }
             } else {
+                val forPairing = openBtPairingAfterPermission
+                openBtPairingAfterPermission = false
                 connectStarting = false
                 setConnectionStage(
                     HostLifecyclePolicy.missingPermissionStatusHint(
                         HostLifecyclePolicy.ConnectPermissionGate.NEED_WIRELESS,
                     ),
                 )
-                if (userInitiatedConnect && !menuOpen && !isFinishing && !isDestroyed) {
+                if ((userInitiatedConnect || forPairing) && !isFinishing && !isDestroyed) {
                     showMissingWirelessPermissionDialog()
                 }
             }
@@ -727,6 +734,8 @@ class CarPlayHostActivity : ComponentActivity() {
     private var videoPlaybackEnabled by mutableStateOf(false)
     private var ultraEntConfig by mutableStateOf(UltraEntertainmentConfig.defaults())
     private var hs5PreferredBtMac by mutableStateOf("")
+    private var inAppBtPairingOpen by mutableStateOf(false)
+    private var openBtPairingAfterPermission = false
     private var hs5FirmwareLabel by mutableStateOf("红旗 HS5")
     private var hs5IsSosCapable by mutableStateOf(false)
     private var hasUsbHost by mutableStateOf(true)
@@ -1245,12 +1254,15 @@ class CarPlayHostActivity : ComponentActivity() {
 
                 override fun onLocalApFailed(error: String) {
                     runOnUiThread {
-                        hs5AutoApEnabled = false
-                        Hs5DevicePolicy.setAutoApEnabled(this@CarPlayHostActivity, false)
+                        val hs5Exclusive = Hs5DevicePolicy.isHs5ExclusiveApDevice(this@CarPlayHostActivity)
+                        if (!hs5Exclusive) {
+                            hs5AutoApEnabled = false
+                            Hs5DevicePolicy.setAutoApEnabled(this@CarPlayHostActivity, false)
+                        }
                         hs5AutoApError = error
                         Toast.makeText(
                             this@CarPlayHostActivity,
-                            "热点启动失败，自启 AP 已关闭：$error",
+                            if (hs5Exclusive) "车机热点暂未就绪，将自动重试：$error" else "热点启动失败，自启 AP 已关闭：$error",
                             Toast.LENGTH_LONG,
                         ).show()
                         if (!menuOpen && !mainStreamActive && wirelessEnabled && controller == null) {
@@ -1267,6 +1279,15 @@ class CarPlayHostActivity : ComponentActivity() {
         Hs5DevicePolicy.applyOneTimeV603DefaultsMigration(this)
         loadPersistedSettings()
         bootLap("loadPersistedSettings#1")
+        // 自愈旧版因偶发冷启动失败自动关闭的自启 AP：3090/3092/3110 在默认 EXISTING 模式下自起 AP 是唯一无线通路
+        if (Hs5DevicePolicy.isHs5ExclusiveApDevice(this) &&
+            wirelessHotspotMode == WirelessHotspotMode.EXISTING &&
+            !ClusterManagedHotspotProvider.isAvailable(this) &&
+            !Hs5DevicePolicy.isAutoApEnabled(this)
+        ) {
+            Hs5DevicePolicy.setAutoApEnabled(this, true)
+            hs5AutoApEnabled = true
+        }
         if (HotspotCredentialBootstrap.ensure(this)) {
             loadPersistedSettings()
             bootLap("loadPersistedSettings#2(bootstrap)")
@@ -1723,6 +1744,29 @@ class CarPlayHostActivity : ComponentActivity() {
         )
         if (gate == HostLifecyclePolicy.ConnectPermissionGate.READY) {
             microphonePermissionResolved = true
+            // 无线手动模式下核查热点凭据完整性，未填写时主动引导，避免空跑失败
+            if (wirelessEnabled &&
+                wirelessHotspotMode == WirelessHotspotMode.MANUAL &&
+                !hs5AutoApEnabled &&
+                !AirPlayPersistence.isManualHotspotConfigValid(
+                    ssid = manualHotspotSsid,
+                    passphrase = manualHotspotPassphrase,
+                    band = manualHotspotBand,
+                    channel = manualHotspotChannel,
+                    security = manualHotspotSecurity,
+                )
+            ) {
+                connectStarting = false
+                setConnectionStage("请先配置热点名称与密码，或开启车机自启热点")
+                if (fromUserClick && !isFinishing && !isDestroyed) {
+                    showMissingHotspotConfigDialog()
+                }
+                return false
+            }
+            // 无线连接前若蓝牙关闭，自动打开车机蓝牙并延迟继续建链
+            if (wirelessEnabled && !ensureBluetoothEnabledForWirelessConnect(fromUserClick)) {
+                return false
+            }
             return true
         }
         connectStarting = false
@@ -1881,6 +1925,95 @@ class CarPlayHostActivity : ComponentActivity() {
         }
     }
 
+    private fun showMissingHotspotConfigDialog() {
+        if (isFinishing || isDestroyed) return
+        if (micPermissionDialog?.isShowing == true) return
+        try {
+            val builder = android.app.AlertDialog.Builder(this)
+                .setTitle("缺少热点连接信息")
+                .setMessage("当前为手动热点模式但尚未填写完整的热点名称与密码。请开启车机自启热点，或前往连接设置填写热点信息。")
+                .setPositiveButton("前往连接设置") { _, _ ->
+                    openSettingsMenu()
+                    hongqiSettingsTab = HongqiSettingsTab.CONNECTION
+                }
+                .setNegativeButton("暂不", null)
+            if (Hs5DevicePolicy.isHs5ExclusiveApDevice(this)) {
+                builder.setNeutralButton("开启自启热点") { _, _ ->
+                    retryHs5LocalApManually()
+                }
+            }
+            micPermissionDialog = builder.show()
+        } catch (error: Throwable) {
+            Log.w(TAG, "showMissingHotspotConfigDialog failed", error)
+        }
+    }
+
+    /** 无线连接前检查车机蓝牙开关；若关闭则自动打开并在开启后自动续连。 */
+    @Suppress("DEPRECATION")
+    private fun ensureBluetoothEnabledForWirelessConnect(fromUserClick: Boolean): Boolean {
+        val adapter = runCatching {
+            val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+            bm?.adapter ?: android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+        }.getOrNull() ?: return true
+        if (adapter.isEnabled) return true
+        val enabled = runCatching { adapter.enable() }.getOrDefault(false)
+        if (enabled) {
+            setConnectionStage("正在自动开启车机蓝牙…")
+            appendLog("Bluetooth was OFF before wireless connect; auto-enabled adapter")
+            mainHandler.postDelayed({
+                if (shuttingDown.get() || isFinishing || isDestroyed || menuOpen || mainStreamActive) return@postDelayed
+                if (adapter.isEnabled && controller == null) {
+                    maybeStartCarPlay()
+                }
+            }, 1400L)
+            return false
+        }
+        connectStarting = false
+        setConnectionStage("请先开启车机蓝牙")
+        if (fromUserClick) {
+            val asked = runCatching {
+                startActivity(Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                true
+            }.getOrDefault(false)
+            if (!asked) {
+                openSystemBluetoothSettings()
+            }
+        }
+        return false
+    }
+
+    /** 打开 App 内蓝牙配对弹窗（先检蓝牙权限，拒绝则引导去系统权限页），无需跳转系统设置。 */
+    private fun openInAppBluetoothPairing() {
+        if (!hasRequiredWirelessPermissions()) {
+            openBtPairingAfterPermission = true
+            requestWirelessPermissions()
+            return
+        }
+        inAppBtPairingOpen = true
+    }
+
+    /** 统一处理指定首选 iPhone：保存后若当前未连上主屏，则自动尝试开启蓝牙并连接 CarPlay。 */
+    private fun selectPreferredBluetoothDevice(mac: String, closeMenuIfConnecting: Boolean) {
+        hs5PreferredBtMac = mac
+        Hs5DevicePolicy.savePreferredBtMac(this, mac)
+        CarPlayController.clearWirelessHandshakeCooldown(mac)
+        refreshDeviceInventory()
+        if (mac.isNotBlank() && wirelessEnabled && !mainStreamActive && !shuttingDown.get()) {
+            if (closeMenuIfConnecting && menuOpen) {
+                closeSettingsMenu()
+            }
+            userCancelledConnect = false
+            reconnectExhausted = false
+            userLeftReconnectToHome = false
+            reconnectAttempts = 0
+            reconnectAttemptCount = 0
+            userInitiatedConnect = true
+            if (ensureConnectPermissionsReady(fromUserClick = true)) {
+                if (controller == null) maybeStartCarPlay() else restartCarPlay("Selected preferred phone")
+            }
+        }
+    }
+
     private fun openAppPermissionSettings() {
         awaitingMicPermissionFromSettings = true
         val launched = runCatching {
@@ -2004,10 +2137,12 @@ class CarPlayHostActivity : ComponentActivity() {
     private fun requiredWirelessPermissions(): List<String> = when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> listOf(
             Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_SCAN,
             Manifest.permission.NEARBY_WIFI_DEVICES,
         )
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> listOf(
             Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_SCAN,
             Manifest.permission.ACCESS_COARSE_LOCATION,
             Manifest.permission.ACCESS_FINE_LOCATION,
         )
@@ -3814,8 +3949,11 @@ class CarPlayHostActivity : ComponentActivity() {
                         forcedClusterSz != null -> intArrayOf(forcedClusterSz.x, forcedClusterSz.y)
                         else -> Hs5DevicePolicy.resolveClusterSize(this, false)
                     }
+                    // 3110 固件实证：wayland_vm 未刷 V14 硬限 12 FPS、刷 V14 硬限 30 FPS；
+                    // 实车双路 60 FPS 会把 Broxton MediaSDK 硬解拖到 387ms 延迟，HS5 物理仪表统一封顶 30 FPS。
                     val clusterFps = if (hasPhysicalCluster || isHs5Car) {
-                        Hs5DevicePolicy.readClusterFps(this)
+                        val configured = Hs5DevicePolicy.readClusterFps(this)
+                        if (isHs5Car) minOf(configured, 30) else configured
                     } else {
                         15
                     }
@@ -4295,6 +4433,7 @@ class CarPlayHostActivity : ComponentActivity() {
             // 「无线 CarPlay 已激活」(l30) 都排 10 秒关蓝牙，所以从控制通道跑起来起算；后者已在 onSessionActive 排过。
             if (status == CarPlayStatus.RunningControl) {
                 runCatching { Hs5VehicleLifecycleGuard.onControlChannelRunning(applicationContext) }
+            runCatching { Hs5LocalApCoordinator.onCarPlayConnected() }
             }
             if (status == CarPlayStatus.WirelessActive) {
                 mainHandler.post {
@@ -4343,6 +4482,7 @@ class CarPlayHostActivity : ComponentActivity() {
             wirelessHandoffCompleted = true
             Hs5SessionState.setSessionActive(true)
             runCatching { Hs5VehicleLifecycleGuard.onMainStreamActive(applicationContext) }
+            runCatching { Hs5LocalApCoordinator.onCarPlayConnected() }
             runCatching { com.carup.car.cluster.HqViewFocusHold.ensureHeld(applicationContext) }
         }
         timelineRevision++
@@ -4911,11 +5051,17 @@ class CarPlayHostActivity : ComponentActivity() {
             hs5AutoApEnabled &&
             reconnectAttempts >= 3 &&
             Hs5DevicePolicy.isHs5ExclusiveApDevice(this) &&
-            Hs5DevicePolicy.activeLocalApIface(this) == null &&
             !Hs5LocalApCoordinator.isLocalApAutoRunning()
         ) {
-            hs5AutoApError = null
-            Hs5LocalApCoordinator.forceRetryLocalAp(applicationContext)
+            if (Hs5DevicePolicy.activeLocalApIface(this) == null) {
+                hs5AutoApError = null
+                Hs5LocalApCoordinator.forceRetryLocalAp(applicationContext)
+            } else if (reason.contains("握手看门狗") || reason.contains("无 AirPlay 会话")) {
+                // iAP2 已把热点凭据发给 iPhone 但连续多次无法连上 AirPlay（常见于 hostapd/dnsmasq 假死或密码失步），
+                // 按 60 秒冷却自愈重拉一次本地 5GHz 热点。
+                hs5AutoApError = null
+                Hs5LocalApCoordinator.forceRestartLocalApIfStale(applicationContext, "watchdog-retry-$reconnectAttempts")
+            }
         }
         val pm = getSystemService(PowerManager::class.java)
         val km = getSystemService(KeyguardManager::class.java)
@@ -5795,6 +5941,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         mainHandler.removeCallbacks(mainStreamBtDisableFallback)
         runCatching { Hs5VehicleLifecycleGuard.onMainStreamActive(applicationContext) }
+        runCatching { Hs5LocalApCoordinator.onCarPlayConnected() }
         return true
     }
 
@@ -6343,11 +6490,9 @@ class CarPlayHostActivity : ComponentActivity() {
                             }
                         },
                         onSelectPreferredIphone = { mac ->
-                            hs5PreferredBtMac = mac
-                            Hs5DevicePolicy.savePreferredBtMac(this@CarPlayHostActivity, mac)
-                            refreshDeviceInventory()
+                            selectPreferredBluetoothDevice(mac, closeMenuIfConnecting = false)
                         },
-                        onOpenBluetoothSettings = ::openSystemBluetoothSettings,
+                        onOpenBluetoothSettings = ::openInAppBluetoothPairing,
                         // 有线 VPN 授权失败时错误卡上的第二条出路
                         onOpenVpnSettings = ::openVpnSettings,
                         onRetryAutoAp = ::retryHs5LocalApManually,
@@ -6450,18 +6595,20 @@ class CarPlayHostActivity : ComponentActivity() {
                     bondedIphones = bondedIphones,
                     preferredBtMac = hs5PreferredBtMac,
                     onSelectPreferredIphone = { mac ->
-                        hs5PreferredBtMac = mac
-                        Hs5DevicePolicy.savePreferredBtMac(this@CarPlayHostActivity, mac)
-                        CarPlayController.clearWirelessHandshakeCooldown()
-                        refreshDeviceInventory()
-                        reconnectExhausted = false
-                        userLeftReconnectToHome = false
-                        reconnectAttempts = 0
-                        reconnectAttemptCount = 0
-                        if (ensureConnectPermissionsReady(fromUserClick = true)) {
-                            if (controller == null) maybeStartCarPlay() else restartCarPlay("Reconnect switched preferred phone")
-                        }
+                        selectPreferredBluetoothDevice(mac, closeMenuIfConnecting = false)
                     },
+                )
+            }
+            if (inAppBtPairingOpen) {
+                com.shilapi.xcertplay.ui.settings.InAppBluetoothPairingDialog(
+                    darkMode = darkMode,
+                    preferredBtMac = hs5PreferredBtMac,
+                    onSelectAndConnect = { mac ->
+                        selectPreferredBluetoothDevice(mac, closeMenuIfConnecting = true)
+                    },
+                    onBondedListChanged = { refreshDeviceInventory() },
+                    onOpenSystemBluetooth = ::openSystemBluetoothSettings,
+                    onDismiss = { inAppBtPairingOpen = false },
                 )
             }
         }
@@ -6496,12 +6643,9 @@ class CarPlayHostActivity : ComponentActivity() {
                 bondedIphones = bondedIphones,
                 preferredBtMac = hs5PreferredBtMac,
                 onSelectPreferredBtMac = { mac ->
-                    hs5PreferredBtMac = mac
-                    Hs5DevicePolicy.savePreferredBtMac(this@CarPlayHostActivity, mac)
-                    CarPlayController.clearWirelessHandshakeCooldown(mac)
-                    refreshDeviceInventory()
+                    selectPreferredBluetoothDevice(mac, closeMenuIfConnecting = true)
                 },
-                onOpenSystemBluetooth = ::openSystemBluetoothSettings,
+                onOpenSystemBluetooth = ::openInAppBluetoothPairing,
                 onOpenHotspotSystemSettings = {
                     val launched = runCatching {
                         startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))

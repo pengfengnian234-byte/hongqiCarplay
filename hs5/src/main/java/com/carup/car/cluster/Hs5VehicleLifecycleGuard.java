@@ -48,6 +48,7 @@ public final class Hs5VehicleLifecycleGuard {
 
     private static final String ACTION_FAW_POWER = "com.faw.hqzl3.hqvehicleproxy.power.action.powerState";
     private static final String ACTION_POWER_IGN = "com.power.action.POWER_IGN";
+    private static final String ACTION_QISI_POWER_IGN = "ltd.qisi.action.POWER_IGN";
     private static final String ACTION_POWER_MODE = "com.power.action.POWER_MODE";
     private static final String ACTION_POWER_STATE = "com.power.action.POWER_STATE";
 
@@ -466,6 +467,7 @@ public final class Hs5VehicleLifecycleGuard {
             IntentFilter f = new IntentFilter();
             f.addAction(ACTION_FAW_POWER);
             f.addAction(ACTION_POWER_IGN);
+            f.addAction(ACTION_QISI_POWER_IGN);
             f.addAction(ACTION_POWER_MODE);
             f.addAction(ACTION_POWER_STATE);
             f.addAction(Intent.ACTION_SCREEN_OFF);
@@ -940,8 +942,10 @@ public final class Hs5VehicleLifecycleGuard {
         if (ACTION_FAW_POWER.equals(action)) {
             Bundle extras = intent.getExtras();
             Integer status = parsePowerStatus(extras != null ? extras.get("status") : null);
-            if (status != null && status == 0) {
-                // 参照实现 X(str, false)：熄火宽限已在计时则重复的熄火信号直接忽略，不重新计时
+            int mapped = mapFawPowerStatus(status);
+            if (mapped == FAW_POWER_IGNITION_OFF) {
+                // 3110 固件实证（Constants.java:61,169-170 & HQCarSystemStatusManager.java:30-55）：
+                // status==2 为真正 ACC_OFF（熄火/休眠），挂入 2 档熄火宽限，绝不能误当通电恢复！
                 if (ignoreRepeatedPowerOffSignal(gracePendingLevel, SUSPEND_IGNITION_OFF)) {
                     return;
                 }
@@ -953,9 +957,14 @@ public final class Hs5VehicleLifecycleGuard {
                 gracePendingLevel = SUSPEND_IGNITION_OFF;
                 MAIN.postDelayed(IGNITION_OFF_GRACE_TASK, graceMs);
                 return;
-            } else if (status != null && (status == 1 || status == 2)) {
-                // 参照实现 h00.java:159-172 —— TX209 不为 0 才取消宽限；随后只有熄火挂起（z3==2）
-                // 才恢复，息屏挂起不动；T() 里还会再看一次 TX209，为 0 就不恢复。
+            } else if (mapped == FAW_POWER_SCREEN_OFF) {
+                // 3110 固件实证：status==0 为行车中手动息屏（CLOSE_SCREEN），只挂 1 档息屏宽限，
+                // 亮屏或 status==1（OPEN_SCREEN）即可恢复，不再错锁 2 档熄火导致唤不醒。
+                scheduleScreenOffGrace(ctx);
+                return;
+            } else if (mapped == FAW_POWER_OPEN_SCREEN) {
+                // status==1 为 OPEN_SCREEN（亮屏/运行中）：TX209 不为 0 时取消宽限；
+                // 若此前处于 1 档息屏挂起则直接亮屏恢复，若处于 2 档熄火挂起则按 powerOnResumes(suspendLevel, txOn) 恢复。
                 boolean txOn = !Hs5PowerApController.isTx209Zero();
                 if (txOn) {
                     MAIN.removeCallbacks(SCREEN_OFF_TASK);
@@ -963,14 +972,48 @@ public final class Hs5VehicleLifecycleGuard {
                     gracePendingLevel = SUSPEND_NONE;
                     oemScreenOffPending = false;
                 }
-                if (powerOnResumes(suspendLevel, txOn)) {
-                    resumeAfterVehiclePowerOn(ctx, true, "faw-status-" + status);
+                if (suspendLevel == SUSPEND_SCREEN_OFF && (powerSuspended || SUSPEND_MACHINE.isSuspended())) {
+                    resumeAfterVehiclePowerOn(ctx, false, "faw-status-1-screen-on");
+                } else if (powerOnResumes(suspendLevel, txOn)) {
+                    resumeAfterVehiclePowerOn(ctx, true, "faw-status-1");
+                }
+                return;
+            }
+        }
+        if (ACTION_QISI_POWER_IGN.equals(action) || ACTION_POWER_IGN.equals(action)) {
+            Bundle extras = intent.getExtras();
+            Integer vign = parsePowerStatus(extras != null ? extras.get("vign") : null);
+            int ignAction = mapQisiIgnVign(vign);
+            if (ignAction == FAW_POWER_IGNITION_OFF) {
+                // 3092 固件实证（QISICarSystemStatusManager.sendIgStatusBroadcast）：vign==0 为 IG OFF（2 档熄火）
+                if (ignoreRepeatedPowerOffSignal(gracePendingLevel, SUSPEND_IGNITION_OFF)) {
+                    return;
+                }
+                MAIN.removeCallbacks(SCREEN_OFF_TASK);
+                MAIN.removeCallbacks(IGNITION_OFF_GRACE_TASK);
+                long graceMs = Hs5DevicePolicy.readScreenOffGraceSeconds(ctx != null ? ctx : appCtx) * 1000L;
+                suspendLevel = SUSPEND_IGNITION_OFF;
+                SUSPEND_MACHINE.onIgnitionOff();
+                gracePendingLevel = SUSPEND_IGNITION_OFF;
+                MAIN.postDelayed(IGNITION_OFF_GRACE_TASK, graceMs);
+                return;
+            } else if (ignAction == FAW_POWER_OPEN_SCREEN) {
+                // 3092 固件实证：vign==1 为 IG ON（确认点火唤醒）
+                MAIN.removeCallbacks(SCREEN_OFF_TASK);
+                MAIN.removeCallbacks(IGNITION_OFF_GRACE_TASK);
+                gracePendingLevel = SUSPEND_NONE;
+                oemScreenOffPending = false;
+                if (suspendLevel != SUSPEND_NONE || powerSuspended || SUSPEND_MACHINE.isSuspended()) {
+                    resumeAfterVehiclePowerOn(ctx, true, "qisi-vign-1");
+                } else {
+                    com.carup.car.keepalive.CarUpKeepAliveService.onVehiclePowerOn();
                 }
                 return;
             }
         }
         if (ACTION_FAW_POWER.equals(action)
                 || ACTION_POWER_IGN.equals(action)
+                || ACTION_QISI_POWER_IGN.equals(action)
                 || ACTION_POWER_MODE.equals(action)
                 || ACTION_POWER_STATE.equals(action)) {
             // 参照实现 h00.java:129-136：没被上面的 faw 分支消费掉的车厂电源信号，在这里记「车厂电源信号：…」（面板日志 + HSPower）
@@ -997,6 +1040,34 @@ public final class Hs5VehicleLifecycleGuard {
                 resumeAfterVehiclePowerOn(ctx, false, "oem-power-" + action);
             }
         }
+    }
+
+    static final int FAW_POWER_UNKNOWN = -1;
+    static final int FAW_POWER_SCREEN_OFF = 0;
+    static final int FAW_POWER_OPEN_SCREEN = 1;
+    static final int FAW_POWER_IGNITION_OFF = 2;
+
+    /**
+     * 3110 固件实证映射（Constants.java:19,61,169-170 & HQCarSystemStatusManager.java:30-55）：
+     * 0 = CLOSE_SCREEN（手动息屏，1 档）、1 = OPEN_SCREEN（亮屏/恢复）、2 = ACC_OFF（真正熄火，2 档）。
+     */
+    static int mapFawPowerStatus(Integer status) {
+        if (status == null) return FAW_POWER_UNKNOWN;
+        if (status == 0) return FAW_POWER_SCREEN_OFF;
+        if (status == 1) return FAW_POWER_OPEN_SCREEN;
+        if (status == 2) return FAW_POWER_IGNITION_OFF;
+        return FAW_POWER_UNKNOWN;
+    }
+
+    /**
+     * 3092 固件实证映射（QISICarSystemStatusManager.sendIgStatusBroadcast，extra="vign"）：
+     * 0 = IG OFF（2 档熄火）、1 = IG ON（确认点火唤醒）。
+     */
+    static int mapQisiIgnVign(Integer vign) {
+        if (vign == null) return FAW_POWER_UNKNOWN;
+        if (vign == 0) return FAW_POWER_IGNITION_OFF;
+        if (vign == 1) return FAW_POWER_OPEN_SCREEN;
+        return FAW_POWER_UNKNOWN;
     }
 
     private static Integer parsePowerStatus(Object raw) {
@@ -1093,7 +1164,7 @@ public final class Hs5VehicleLifecycleGuard {
             com.carup.car.wireless.CarBtAudioRoleGuard.restorePriorities(app, "power-wake", false);
         } catch (Throwable ignored) {
         }
-        Hs5LocalApCoordinator.autoStartLocalApOnce(app);
+        Hs5LocalApCoordinator.forceRetryLocalAp(app);
         // 传输切换轮询改成事件驱动后，靠亮屏 / 来电重新起跑。亮屏广播先到保活服务、
         // 这边还没解除挂起时，它会空手返回；这里解除后补一次通知，免得轮询停在「电源挂起」上不再起来。
         try {

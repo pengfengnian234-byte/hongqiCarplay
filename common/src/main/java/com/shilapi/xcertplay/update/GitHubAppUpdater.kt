@@ -77,6 +77,7 @@ object GitHubAppUpdater {
     }
 
     enum class InstallLaunchResult {
+        ROOT_SILENT_INSTALLING,
         LAUNCHED,
         NEEDS_UNKNOWN_SOURCES_PERMISSION,
         FAILED,
@@ -345,6 +346,24 @@ object GitHubAppUpdater {
             false
         }
     }.getOrDefault(false)
+
+    /**
+     * 优先在红旗 HS5（3110/3092/3090）上通过本机 dropbear root 静默覆盖安装，
+     * 绕过车机系统「应用安装工具 / 软件包安装程序」拒收 FileProvider URI 导致无法安装的问题；
+     * 非 HS5 设备或 root 不可用时自动回退标准系统安装器。请在 IO 线程调用。
+     */
+    fun installApkPreferRootOnHs5(context: Context, apkFile: File): InstallLaunchResult {
+        if (!apkFile.exists() || apkFile.length() <= 0L) return InstallLaunchResult.FAILED
+        if (com.carup.car.hs5.Hs5DevicePolicy.isHs5ExclusiveApDevice(context)) {
+            val rootOk = runCatching {
+                com.carup.car.wireless.GuestSoftApLauncher.installApkViaDropbearRoot(context, apkFile)
+            }.getOrDefault(false)
+            if (rootOk) {
+                return InstallLaunchResult.ROOT_SILENT_INSTALLING
+            }
+        }
+        return installApk(context, apkFile)
+    }
 
     fun installApk(context: Context, apkFile: File): InstallLaunchResult {
         if (!apkFile.exists() || apkFile.length() <= 0L) return InstallLaunchResult.FAILED

@@ -609,7 +609,8 @@ public final class CarBtAudioRoleGuard {
                 return false;
             }
         }
-        boolean anyRestored = false;
+        int supportedProfiles = 0;
+        int restoredProfiles = 0;
         for (int profile : new int[]{PROFILE_A2DP_SINK, PROFILE_HEADSET_CLIENT}) {
             if (isRestoreStale(capturedGen, SUPPRESS_GEN.get())) {
                 return false;
@@ -618,6 +619,7 @@ public final class CarBtAudioRoleGuard {
             if (proxyClass == null || isProfileMarkedUnsupported(profile)) {
                 continue;
             }
+            supportedProfiles++;
             final CountDownLatch latch = new CountDownLatch(1);
             final Object[] box = new Object[1];
             try {
@@ -642,7 +644,6 @@ public final class CarBtAudioRoleGuard {
                 BluetoothProfile service = (BluetoothProfile) box[0];
                 try {
                     if (proxyClass.isInstance(service) && !isRestoreStale(capturedGen, SUPPRESS_GEN.get())) {
-                        anyRestored = true;
                         for (String mac : macs) {
                             if (isRestoreStale(capturedGen, SUPPRESS_GEN.get())) {
                                 return false;
@@ -652,6 +653,7 @@ public final class CarBtAudioRoleGuard {
                                 applyPriorityIfNeeded(proxyClass, service, remote, PRIORITY_ON, profile, reason);
                             }
                         }
+                        restoredProfiles++;
                     }
                 } finally {
                     try {
@@ -661,13 +663,18 @@ public final class CarBtAudioRoleGuard {
                 }
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                return anyRestored;
+                return allProfilesRestored(supportedProfiles, restoredProfiles);
             } catch (Throwable failure) {
                 Log.w(TAG, label(profile) + " restorePriorities failed (" + reason + "): "
                         + failure.getClass().getSimpleName());
             }
         }
-        return anyRestored;
+        return allProfilesRestored(supportedProfiles, restoredProfiles);
+    }
+
+    /** 只有全部受支持的 Car 角色 Profile（A2DP_SINK + HEADSET_CLIENT）均恢复完成才允许清空待恢复清单。 */
+    static boolean allProfilesRestored(int supportedProfiles, int restoredProfiles) {
+        return supportedProfiles > 0 && restoredProfiles >= supportedProfiles;
     }
 
     public static boolean isRestoreStale(long capturedGen, long currentGen) {

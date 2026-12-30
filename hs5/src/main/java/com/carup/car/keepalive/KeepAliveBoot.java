@@ -198,6 +198,27 @@ public final class KeepAliveBoot {
                 .getBoolean(CarUpKeepAliveService.KEY_ENABLED, false);
     }
 
+    /** 是否允许开机/无障碍/STR 唤醒自启（读取 auto_start_on_boot 且未被用户禁用）。 */
+    public static boolean isAutoStartAllowed(Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        try {
+            Context app = ctx.getApplicationContext();
+            if (app == null) {
+                app = ctx;
+            }
+            SharedPreferences kaPrefs = app.getSharedPreferences(CarUpKeepAliveService.PREFS, 0);
+            if (kaPrefs.getBoolean(KEY_USER_DISABLED, false)) {
+                return false;
+            }
+            return app.getSharedPreferences("xcertplay_airplay", 0)
+                    .getBoolean("auto_start_on_boot", true);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     /** 360 联动开关（面板调用）。 */
     public static void setTurnAvm(Context ctx, boolean enabled) {
         Context app = ctx.getApplicationContext();

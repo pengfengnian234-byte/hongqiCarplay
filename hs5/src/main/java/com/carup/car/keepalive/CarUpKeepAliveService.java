@@ -308,6 +308,11 @@ public final class CarUpKeepAliveService extends Service {
         registerUsbListener();
         bindBluetoothProfiles();
         Hs5VehicleLifecycleGuard.ensurePowerObserver(this);
+        // 无论由 BootReceiver、无障碍拉活还是系统 START_STICKY 拉起，只要未熄火且开启自启 AP，均自动预热并 5 项验活 AP
+        if (!Hs5VehicleLifecycleGuard.isPowerSuspended()
+                && com.carup.car.hs5.Hs5DevicePolicy.isAutoApEnabled(this)) {
+            Hs5LocalApCoordinator.autoStartLocalApOnce(this);
+        }
         probeHandler.postDelayed(probe, FIRST_PROBE_DELAY_MS);
         probeHandler.postDelayed(autoTransportPoll, AUTO_TRANSPORT_POLL_MS);
         handler.postDelayed(ballTick, FIRST_PROBE_DELAY_MS);
@@ -338,6 +343,10 @@ public final class CarUpKeepAliveService extends Service {
             } else {
                 pendingBootLaunch = false;
             }
+        } else if (intent == null
+                && !Hs5VehicleLifecycleGuard.isPowerSuspended()
+                && com.carup.car.hs5.Hs5DevicePolicy.isAutoApEnabled(this)) {
+            Hs5LocalApCoordinator.autoStartLocalApOnce(this);
         }
         return START_STICKY;
     }

@@ -405,7 +405,8 @@ public final class UltraMerchantPresentation extends Presentation {
         activeRef = new WeakReference<>(this);
         setContentView(root);
         applyLayoutAndTheme(MerchantUi.getSavedLayout(ctx), MerchantUi.getSavedThemeIndex(ctx));
-        mainHandler.postDelayed(this::revealWindow, 3000L);
+        // 仅跟随 111 流真实推流状态显隐，不再 3 秒后无条件强制显示黑窗盖住原厂仪表导航。
+        mainHandler.postDelayed(this::syncOverlayToStream, 3000L);
         Log.i(TAG, "cluster presentation created on display "
                 + getDisplay().getDisplayId() + " " + getDisplay().getName());
     }
@@ -577,8 +578,10 @@ public final class UltraMerchantPresentation extends Presentation {
             w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             WindowManager.LayoutParams lp = w.getAttributes();
             if (lp != null) {
+                boolean activeStream = Hs5SessionState.isClusterStreamActive();
                 lp.dimAmount = 0f;
-                lp.alpha = 1f;
+                lp.alpha = activeStream ? 1f : 0f;
+                overlayShown = activeStream;
                 // Android 14 (API 34) 起强制校验 Window Context 类型（Presentation=2037）与
                 // LayoutParams.type 一致，改成 2038 会让 show() 抛 IllegalArgumentException
                 // （"Window Context's window type is 2037, while LayoutParams' type is set to 2038"），

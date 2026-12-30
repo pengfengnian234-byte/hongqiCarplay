@@ -107,7 +107,7 @@ public final class NativeSoftApLauncher {
             }
             if (legacy) {
                 String ssid = "HS5-" + deviceTag5(c);
-                String pass = randomFrom(ALNUM_PASS, 10);
+                String pass = devicePass10(c);
                 p.edit().putString(KEY_SSID, ssid).putString(KEY_PASS, pass)
                         .putBoolean(KEY_ID_MIGRATED, true).apply();
                 memFallbackSsid = ssid;
@@ -132,6 +132,23 @@ public final class NativeSoftApLauncher {
 
     /** 设备唯一 5 位短标识：TBOX SN 优先，其次 ANDROID_ID/SERIAL，SHA-256 映射到 32 字符清晰字母数字表。 */
     private static String deviceTag5(android.content.Context c) {
+        String src = readDeviceSeed(c);
+        if (src == null) {
+            return randomFrom(ALNUM_SSID, 5);
+        }
+        return deriveTag5(src);
+    }
+
+    /** 设备唯一 10 位 WPA2 密码：与 SSID 同源确定性派生，避免卸载重装/清数据后同名 SSID 换密码导致 iPhone 无法加入。 */
+    private static String devicePass10(android.content.Context c) {
+        String src = readDeviceSeed(c);
+        if (src == null) {
+            return randomFrom(ALNUM_PASS, 10);
+        }
+        return derivePass10(src);
+    }
+
+    private static String readDeviceSeed(android.content.Context c) {
         String src = null;
         // 主线程不做 SN binder（smart_antenna_service）——避免 UI 卡顿/ANR。
         // 后台线程（App 启动预热 / 热点拉起）会优先用 SN，结果持久化后不再变。
@@ -153,12 +170,13 @@ public final class NativeSoftApLauncher {
         if (src == null || src.trim().isEmpty()) {
             try { src = android.os.Build.SERIAL; } catch (Throwable ignored) { }
         }
-        if (src == null || src.trim().isEmpty()) {
-            return randomFrom(ALNUM_SSID, 5);
-        }
+        return (src == null || src.trim().isEmpty()) ? null : src.trim();
+    }
+
+    static String deriveTag5(String seed) {
         try {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
-            byte[] d = md.digest(("hs5-ap:" + src.trim()).getBytes("UTF-8"));
+            byte[] d = md.digest(("hs5-ap:" + seed.trim()).getBytes("UTF-8"));
             StringBuilder sb = new StringBuilder(5);
             for (int i = 0; i < 5; i++) {
                 sb.append(ALNUM_SSID.charAt(d[i] & 31));
@@ -166,6 +184,21 @@ public final class NativeSoftApLauncher {
             return sb.toString();
         } catch (Throwable t) {
             return randomFrom(ALNUM_SSID, 5);
+        }
+    }
+
+    static String derivePass10(String seed) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(("hs5-ap-pass-v1:" + seed.trim()).getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder(10);
+            int n = ALNUM_PASS.length();
+            for (int i = 0; i < 10; i++) {
+                sb.append(ALNUM_PASS.charAt((d[i] & 0xFF) % n));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return randomFrom(ALNUM_PASS, 10);
         }
     }
 

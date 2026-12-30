@@ -2688,6 +2688,9 @@ private sealed interface UpdateUiState {
         val sha256Verified: Boolean,
         val needsUnknownSources: Boolean,
     ) : UpdateUiState
+    data class Installing(
+        val release: GitHubAppUpdater.ReleaseInfo,
+    ) : UpdateUiState
     data class Error(val message: String) : UpdateUiState
 }
 
@@ -2723,15 +2726,24 @@ private fun AppUpdateDialog(
     }
 
     fun triggerInstall(release: GitHubAppUpdater.ReleaseInfo, apkFile: File, verified: Boolean) {
-        when (GitHubAppUpdater.installApk(ctx, apkFile)) {
-            GitHubAppUpdater.InstallLaunchResult.LAUNCHED -> {
-                state = UpdateUiState.ReadyToInstall(release, apkFile, verified, needsUnknownSources = false)
+        state = UpdateUiState.Installing(release)
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                GitHubAppUpdater.installApkPreferRootOnHs5(ctx, apkFile)
             }
-            GitHubAppUpdater.InstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
-                state = UpdateUiState.ReadyToInstall(release, apkFile, verified, needsUnknownSources = true)
-            }
-            GitHubAppUpdater.InstallLaunchResult.FAILED -> {
-                state = UpdateUiState.Error("无法调起系统安装器，请检查安装包或车机存储空间")
+            when (result) {
+                GitHubAppUpdater.InstallLaunchResult.ROOT_SILENT_INSTALLING -> {
+                    state = UpdateUiState.Installing(release)
+                }
+                GitHubAppUpdater.InstallLaunchResult.LAUNCHED -> {
+                    state = UpdateUiState.ReadyToInstall(release, apkFile, verified, needsUnknownSources = false)
+                }
+                GitHubAppUpdater.InstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                    state = UpdateUiState.ReadyToInstall(release, apkFile, verified, needsUnknownSources = true)
+                }
+                GitHubAppUpdater.InstallLaunchResult.FAILED -> {
+                    state = UpdateUiState.Error("无法调起安装器，请检查安装包或车机存储空间")
+                }
             }
         }
     }
@@ -2943,6 +2955,20 @@ private fun AppUpdateDialog(
                             fontFamily = LavenderSans,
                         )
                     }
+                    is UpdateUiState.Installing -> {
+                        Text(
+                            text = "正在后台静默安装 v${s.release.versionName}，完成后将自动重启红旗车联（约 5–10 秒）…",
+                            color = p.textPrimary,
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp,
+                            fontFamily = LavenderSans,
+                        )
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                            color = p.accent,
+                            trackColor = p.border,
+                        )
+                    }
                     is UpdateUiState.Error -> {
                         Text(
                             text = s.message,
@@ -2993,6 +3019,7 @@ private fun AppUpdateDialog(
                     }
                 }
                 is UpdateUiState.Downloading -> Unit
+                is UpdateUiState.Installing -> Unit
                 is UpdateUiState.ReadyToInstall -> {
                     if (s.needsUnknownSources) {
                         TextButton(
