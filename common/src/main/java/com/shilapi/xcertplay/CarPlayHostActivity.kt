@@ -736,6 +736,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private var hs5PreferredBtMac by mutableStateOf("")
     private var inAppBtPairingOpen by mutableStateOf(false)
     private var openBtPairingAfterPermission = false
+    private var btEnablePollRunnable: Runnable? = null
     private var hs5FirmwareLabel by mutableStateOf("红旗 HS5")
     private var hs5IsSosCapable by mutableStateOf(false)
     private var hasUsbHost by mutableStateOf(true)
@@ -1948,24 +1949,48 @@ class CarPlayHostActivity : ComponentActivity() {
         }
     }
 
-    /** 无线连接前检查车机蓝牙开关；若关闭则自动打开并在开启后自动续连。 */
+    /** 无线连接前检查车机蓝牙开关；若关闭则自动打开并用 300ms 轮询（最长 10 秒）等到 STATE_ON 自动续连，杜绝单次超时卡死。 */
     @Suppress("DEPRECATION")
     private fun ensureBluetoothEnabledForWirelessConnect(fromUserClick: Boolean): Boolean {
         val adapter = runCatching {
             val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
             bm?.adapter ?: android.bluetooth.BluetoothAdapter.getDefaultAdapter()
         }.getOrNull() ?: return true
-        if (adapter.isEnabled) return true
-        val enabled = runCatching { adapter.enable() }.getOrDefault(false)
+        if (adapter.isEnabled) {
+            btEnablePollRunnable?.let { mainHandler.removeCallbacks(it) }
+            btEnablePollRunnable = null
+            return true
+        }
+        val state = runCatching { adapter.state }.getOrDefault(android.bluetooth.BluetoothAdapter.STATE_OFF)
+        val turningOn = state == android.bluetooth.BluetoothAdapter.STATE_TURNING_ON
+        val enabled = turningOn || runCatching { adapter.enable() }.getOrDefault(false)
         if (enabled) {
             setConnectionStage("正在自动开启车机蓝牙…")
-            appendLog("Bluetooth was OFF before wireless connect; auto-enabled adapter")
-            mainHandler.postDelayed({
-                if (shuttingDown.get() || isFinishing || isDestroyed || menuOpen || mainStreamActive) return@postDelayed
-                if (adapter.isEnabled && controller == null) {
-                    maybeStartCarPlay()
+            appendLog("Bluetooth was OFF/TURNING_ON before wireless connect; waiting for STATE_ON")
+            btEnablePollRunnable?.let { mainHandler.removeCallbacks(it) }
+            val deadlineMs = SystemClock.elapsedRealtime() + 10_000L
+            val poll = object : Runnable {
+                override fun run() {
+                    if (shuttingDown.get() || isFinishing || isDestroyed || menuOpen || mainStreamActive || controller != null) {
+                        btEnablePollRunnable = null
+                        return
+                    }
+                    if (adapter.isEnabled) {
+                        btEnablePollRunnable = null
+                        maybeStartCarPlay()
+                        return
+                    }
+                    if (SystemClock.elapsedRealtime() >= deadlineMs) {
+                        btEnablePollRunnable = null
+                        connectStarting = false
+                        setConnectionStage("车机蓝牙开启超时，请重试连接")
+                        return
+                    }
+                    mainHandler.postDelayed(this, 300L)
                 }
-            }, 1400L)
+            }
+            btEnablePollRunnable = poll
+            mainHandler.postDelayed(poll, 300L)
             return false
         }
         connectStarting = false

@@ -185,10 +185,16 @@ class Iap2LinkChannel private constructor(
                 if (!drainEvents(engine)) return
                 if (isClosing()) return
 
+                val hasPendingCommands = synchronized(lock) { commands.isNotEmpty() }
+                val basePollMillis = if (hasPendingCommands || !engine.writable()) {
+                    HANDSHAKE_RECEIVE_POLL_MILLIS
+                } else {
+                    RECEIVE_POLL_MILLIS
+                }
                 val next = engine.nextDeadlineMillis()
                 val waitMillis = min(
-                    RECEIVE_POLL_MILLIS,
-                    next?.let { (it - nowMillis()).coerceAtLeast(0) } ?: RECEIVE_POLL_MILLIS,
+                    basePollMillis,
+                    next?.let { (it - nowMillis()).coerceAtLeast(0) } ?: basePollMillis,
                 ).coerceAtLeast(MINIMUM_RECEIVE_POLL_MILLIS)
                 val received = underlying.recv(RECEIVE_CHUNK_BYTES, waitMillis)
                 if (isClosing()) return
@@ -389,6 +395,7 @@ class Iap2LinkChannel private constructor(
     companion object {
         private const val RECEIVE_CHUNK_BYTES = 8_192
         private const val RECEIVE_POLL_MILLIS = 100L
+        private const val HANDSHAKE_RECEIVE_POLL_MILLIS = 20L
         private const val MINIMUM_RECEIVE_POLL_MILLIS = 1L
         private const val CLOSE_JOIN_MILLIS = 1_000L
         private const val NANOS_PER_MILLISECOND = 1_000_000L

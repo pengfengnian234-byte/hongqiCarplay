@@ -923,33 +923,24 @@ public final class GuestSoftApLauncher {
         activeChannel = chosenCh;
         r.log("✓ hostapd 已启动（5GHz ch" + chosenCh + "）");
 
-        // Step 4: 设置 IP（ifconfig 后若未生效则用 ip addr replace 兜底）+ Android 9 策略路由与防火墙放行 + 禁用省电模式
-        exec(s, "ifconfig " + iface + " " + AP_IP + " netmask 255.255.255.0 up", r);
-        Cmd ipPre = exec(s, "ip addr show " + iface + " | grep '" + AP_IP + "'", r);
-        if (!ipPre.ok() || !ipPre.out.contains(AP_IP)) {
-            exec(s, "ip addr replace " + AP_IP + "/24 dev " + iface + " 2>/dev/null; ip link set " + iface + " up", r);
-        }
+        // Step 4: 设置 IP（ifconfig 失败自动 ip addr replace 兜底）+ 单条复合命令下发 Android 9 策略路由与防火墙放行
+        exec(s, "ifconfig " + iface + " " + AP_IP + " netmask 255.255.255.0 up 2>/dev/null; "
+                + "ip addr show " + iface + " | grep -q '" + AP_IP + "' || "
+                + "(ip addr replace " + AP_IP + "/24 dev " + iface + " 2>/dev/null; ip link set " + iface + " up)", r);
         configureLocalApRoutingOnSession(s, iface, r);
 
-        // Step 5: 启动 DHCP（对齐 3110 固件 dnsmasq 2.51 实证：
-        // - --dhcp-option=3 / --dhcp-option=6 清空默认网关与 DNS，防止 dnsmasq 2.51 在 --port=0 时仍下发死网关/死 DNS
-        //   导致 iPhone 报「无互联网连接」卡死；
-        // - --dhcp-authoritative 确保旧租约重连立即回 DHCPNAK 重分配，避免静默丢包超时报「无法加入网络」；
-        // - --user=root 保留 CAP_NET_ADMIN 以支持单播回复 ioctl(SIOCSARP) 与租约文件写入。）
-        exec2(s, "killall dnsmasq 2>/dev/null; sleep 0.2; killall -9 dnsmasq 2>/dev/null; rm -f /data/local/tmp/dnsmasq.pid", null, null);
+        // Step 5: 启动 DHCP（对齐 3110/3092 固件 dnsmasq 2.51 实证：--dhcp-option=3/6、--dhcp-authoritative、--user=root）
+        // 用 150ms 轮询替代 1200ms 死等，既验进程存活又验 UDP 67 (:0043) 端口就绪
         exec2(s, buildDnsmasqCommand(iface, true), null, null);
-        try { Thread.sleep(1200L); } catch (InterruptedException ignored) { }
-        Cmd dhcp = exec(s, "pidof dnsmasq >/dev/null 2>&1 && echo running || ps -A | grep '[d]nsmasq' | head -1", r);
-        if (!dhcp.ok() || dhcp.out.isEmpty()) {
-            r.log("⚠ dnsmasq(--port=0) 未常驻，强清残留后回退标准端口重试一次...");
+        boolean dhcpReady = pollDnsmasqReadyOnSession(s, 2000L);
+        if (!dhcpReady) {
+            r.log("⚠ dnsmasq(--port=0) 未常驻或 UDP 67 未监听，强清残留后回退标准端口重试一次...");
             exec2(s, "killall -9 dnsmasq 2>/dev/null; rm -f /data/local/tmp/dnsmasq.pid", null, null);
             exec2(s, buildDnsmasqCommand(iface, false), null, null);
-            try { Thread.sleep(1000L); } catch (InterruptedException ignored) { }
-            dhcp = exec(s, "pidof dnsmasq >/dev/null 2>&1 && echo running || ps -A | grep '[d]nsmasq' | head -1", r);
+            pollDnsmasqReadyOnSession(s, 1800L);
         }
-        exec2(s, "chmod 666 /data/local/tmp/dnsmasq.leases 2>/dev/null", null, null);
 
-        // Step 6: 严格 5 项端到端验活（IP + hostapd + iw type AP/目标SSID + dnsmasq/UDP67 + 策略路由）；
+        // Step 6: 单条复合命令严格执行 5 项端到端验活（IP + hostapd + iw type AP/目标SSID + dnsmasq/UDP67 + 策略路由）；
         // 缺任何一项都视为失败，立即彻底清理残缺 AP 与孤儿 192.168.77.1，绝不把残缺 AP 当成正常 AP。
         String failReason = verifyApLiveAndCompleteOnSession(s, iface, currentSsid, true, r);
         if (failReason != null) {
@@ -958,9 +949,8 @@ public final class GuestSoftApLauncher {
             r.log("✗ AP 验活未通过，已彻底清理残缺状态: " + lastError);
             return false;
         }
-        grantVpnAppOpsOnSession(s, ctx, r);
 
-        // Step 7: 注入凭据到 ApInfoBridge（钉住 + 写本地，0x5703 与下次开机都用它）
+        // Step 7: 立刻注入凭据并标记健康（先放行 CarPlay 建链，VPN appops 与无障碍开机拉活放到后台异步执行，省 1–2 秒冷启动）
         try {
             ApInfoBridge.setLocalAp(ctx, currentSsid, currentPass, chosenCh);
             r.log("✓ AP 凭据已注入 ApInfoBridge 并保存到本地");
@@ -968,10 +958,35 @@ public final class GuestSoftApLauncher {
             r.log("⚠ ApInfoBridge 注入失败: " + t.getClass().getSimpleName());
         }
         lastVerifiedHealthyAt = android.os.SystemClock.elapsedRealtime();
+        schedulePostReadyPermissionsAsync(ctx);
 
         r.log("== 热点 5 项全检通过：SSID=" + currentSsid + " 密码=***"
                 + " 车机IP=" + AP_IP + " 信道=" + chosenCh + "/5GHz ==");
         return true;
+    }
+
+    /** 轮询等待 dnsmasq 存活且 /proc/net/udp(6) 真实监听 UDP 67 (:0043)，避免固定 1.2s 盲等。 */
+    private static boolean pollDnsmasqReadyOnSession(Object s, long maxWaitMs) {
+        try { Thread.sleep(150L); } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        long deadline = android.os.SystemClock.elapsedRealtime() + maxWaitMs;
+        while (true) {
+            StringBuilder out = new StringBuilder();
+            exec2(s, "(pidof dnsmasq >/dev/null 2>&1 || ps -A | grep -q '[d]nsmasq') && "
+                    + "cat /proc/net/udp /proc/net/udp6 2>/dev/null | grep -i ':0043 '", out, null);
+            if (isDhcpPort67Listening(out.toString())) {
+                return true;
+            }
+            if (android.os.SystemClock.elapsedRealtime() >= deadline) {
+                return false;
+            }
+            try { Thread.sleep(150L); } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
     }
 
     /** 彻底拆除残缺 AP（清路由 + 强杀 hostapd/dnsmasq + 删 192.168.77.1），杜绝残缺 AP 欺骗上层。 */
@@ -983,8 +998,37 @@ public final class GuestSoftApLauncher {
                 + "ip addr del " + AP_IP + "/24 dev " + safeIface + " 2>/dev/null", null, null);
     }
 
+    /** 纯解析：从单条复合 SSH 验活输出中同时校验 5 项健康条件，返回 null 表示全通过，否则返回缺项码。 */
+    static String evaluateTaggedApHealth(String taggedOutput, String expectedSsid) {
+        if (taggedOutput == null || taggedOutput.trim().isEmpty()) {
+            return "IP";
+        }
+        String ipSec = extractTaggedSection(taggedOutput, "===IP===", "===HP===");
+        String hpSec = extractTaggedSection(taggedOutput, "===HP===", "===IW===");
+        String iwSec = extractTaggedSection(taggedOutput, "===IW===", "===DHCP===");
+        String dhcpSec = extractTaggedSection(taggedOutput, "===DHCP===", "===UDP67===");
+        String udpSec = extractTaggedSection(taggedOutput, "===UDP67===", "===RULE===");
+        String ruleSec = extractTaggedSection(taggedOutput, "===RULE===", "===END===");
+        if (!ipSec.contains(AP_IP)) return "IP";
+        if (hpSec.isEmpty()) return "HP";
+        if (!isIwApInfoHealthy(iwSec, expectedSsid)) return "IW";
+        if (dhcpSec.isEmpty()) return "DHCP";
+        if (!isDhcpPort67Listening(udpSec)) return "UDP67";
+        if (!isApRoutingInstalled(ruleSec)) return "RULE";
+        return null;
+    }
+
+    private static String extractTaggedSection(String src, String startTag, String endTag) {
+        int a = src.indexOf(startTag);
+        if (a < 0) return "";
+        int from = a + startTag.length();
+        int b = src.indexOf(endTag, from);
+        String sub = b < 0 ? src.substring(from) : src.substring(from, b);
+        return sub.trim();
+    }
+
     /**
-     * 5 项端到端健康校验：返回 null 表示全部通过，否则返回具体失败原因。
+     * 单条复合 SSH 命令完成 5 项端到端健康校验（原 6 次串行 SSH 合并为 1 次）：
      * 1) 接口 UP 且绑定 192.168.77.1；
      * 2) hostapd 进程存活；
      * 3) iw dev <iface> info 确认处于 type AP 且广播目标 SSID；
@@ -994,72 +1038,66 @@ public final class GuestSoftApLauncher {
     private static String verifyApLiveAndCompleteOnSession(
             Object s, String iface, String expectedSsid, boolean waitForBeacon, Reporter r) {
         String safeIface = sanitizeApIface(iface);
-        Cmd ip = exec(s, "ip addr show " + safeIface + " | grep 'inet '", r);
-        if (!ip.ok() || !ip.out.contains(AP_IP)) {
-            return "未获取到热点 IP";
-        }
-        Cmd hpAlive = exec(s, "pidof hostapd >/dev/null 2>&1 && echo running || ps -A | grep '[h]ostapd' | head -1", r);
-        if (!hpAlive.ok() || hpAlive.out.isEmpty()) {
-            String hErr = readLogError(s, "/data/local/tmp/hostapd.log");
-            return hErr.isEmpty() ? "hostapd 启动后退出" : ("hostapd启动失败: " + hErr);
-        }
-        boolean iwOk = false;
-        long iwDeadline = android.os.SystemClock.elapsedRealtime() + (waitForBeacon ? 3000L : 0L);
-        do {
-            Cmd ap = exec(s, "iw dev " + safeIface + " info 2>/dev/null | grep -iE 'ssid|type'", r);
-            if (ap.ok() && isIwApInfoHealthy(ap.out, expectedSsid)) {
-                iwOk = true;
+        String probeCmd = "export PATH=/system/bin:/vendor/bin:/system/xbin:/sbin:$PATH; "
+                + "echo '===IP==='; ip addr show " + safeIface + " 2>/dev/null | grep 'inet '; "
+                + "echo '===HP==='; pidof hostapd >/dev/null 2>&1 && echo running || ps -A | grep '[h]ostapd' | head -1; "
+                + "echo '===IW==='; iw dev " + safeIface + " info 2>/dev/null | grep -iE 'ssid|type'; "
+                + "echo '===DHCP==='; pidof dnsmasq >/dev/null 2>&1 && echo running || ps -A | grep '[d]nsmasq' | head -1; "
+                + "echo '===UDP67==='; cat /proc/net/udp /proc/net/udp6 2>/dev/null | grep -i ':0043 '; "
+                + "echo '===RULE==='; ip rule 2>/dev/null | grep -E '8998:|9000:'; "
+                + "echo '===END==='";
+        long iwDeadline = android.os.SystemClock.elapsedRealtime() + (waitForBeacon ? 2400L : 0L);
+        String code;
+        while (true) {
+            StringBuilder out = new StringBuilder();
+            exec2(s, probeCmd, out, null);
+            code = evaluateTaggedApHealth(out.toString(), expectedSsid);
+            if (code == null) {
+                return null;
+            }
+            if (!"IW".equals(code) || !waitForBeacon || android.os.SystemClock.elapsedRealtime() >= iwDeadline) {
                 break;
             }
-            if (!waitForBeacon || android.os.SystemClock.elapsedRealtime() >= iwDeadline) {
-                break;
-            }
-            try { Thread.sleep(400L); } catch (InterruptedException ie) {
+            try { Thread.sleep(250L); } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
                 break;
             }
-        } while (true);
-        if (!iwOk) {
+        }
+        if ("IP".equals(code)) return "未获取到热点 IP";
+        if ("HP".equals(code)) {
+            String hErr = readLogError(s, "/data/local/tmp/hostapd.log");
+            return hErr.isEmpty() ? "hostapd 启动后退出" : ("hostapd启动失败: " + hErr);
+        }
+        if ("IW".equals(code)) {
             String hErr = readLogError(s, "/data/local/tmp/hostapd.log");
             return hErr.isEmpty() ? "无线接口未进入 AP 广播状态" : ("hostapd未广播: " + hErr);
         }
-        Cmd dhcp = exec(s, "pidof dnsmasq >/dev/null 2>&1 && echo running || ps -A | grep '[d]nsmasq' | head -1", r);
-        if (!dhcp.ok() || dhcp.out.isEmpty()) {
+        if ("DHCP".equals(code)) {
             String dErr = readLogError(s, "/data/local/tmp/dnsmasq.log");
             return dErr.isEmpty() ? "dnsmasq(DHCP) 未运行" : ("dnsmasq失败: " + dErr);
         }
-        Cmd udp67 = exec(s, "cat /proc/net/udp /proc/net/udp6 2>/dev/null | grep -i ':0043 '", r);
-        if (!isDhcpPort67Listening(udp67.out)) {
+        if ("UDP67".equals(code)) {
             String dErr = readLogError(s, "/data/local/tmp/dnsmasq.log");
             return dErr.isEmpty() ? "DHCP(UDP 67) 端口未监听" : ("DHCP端口未监听: " + dErr);
         }
-        Cmd rules = exec(s, "ip rule 2>/dev/null | grep -E '8998:|9000:'", r);
-        if (!isApRoutingInstalled(rules.out)) {
-            return "策略路由规则未生效";
-        }
-        return null;
+        return "策略路由规则未生效";
     }
 
     private static void prepareApInterfaceOnSession(Object s, String iface, Reporter r) {
         String stopWpa = "wlan1".equals(iface) ? ""
                 : "stop wpa_supplicant 2>/dev/null; killall -9 wpa_supplicant 2>/dev/null; ";
+        // 仅当旧 hostapd/dnsmasq 确实在运行时才杀进程并等 0.3s；冷启动首次加载无需白等 0.7s
         exec(s, stopWpa
+                + "if pidof hostapd dnsmasq >/dev/null 2>&1; then "
                 + "stop hostapd 2>/dev/null; killall -9 hostapd 2>/dev/null; "
-                + "killall dnsmasq 2>/dev/null; sleep 0.2; killall -9 dnsmasq 2>/dev/null; "
-                + "rm -f /data/local/tmp/dnsmasq.pid; sleep 0.5", r);
-        exec(s, "for f in /sys/class/rfkill/rfkill*/state; do [ -w \"$f\" ] && echo 1 > \"$f\" 2>/dev/null; done; "
+                + "killall dnsmasq 2>/dev/null; sleep 0.2; killall -9 dnsmasq 2>/dev/null; sleep 0.3; "
+                + "fi; rm -f /data/local/tmp/dnsmasq.pid; "
+                + "for f in /sys/class/rfkill/rfkill*/state; do [ -w \"$f\" ] && echo 1 > \"$f\" 2>/dev/null; done; "
                 + "rfkill unblock wifi 2>/dev/null; rfkill unblock all 2>/dev/null; "
-                + "iw reg set CN 2>/dev/null; "
-                + "ip link set " + iface + " down 2>/dev/null; sleep 0.5; "
+                + "if ! iw dev " + iface + " info 2>/dev/null | grep -iq 'type AP'; then "
+                + "ip link set " + iface + " down 2>/dev/null; sleep 0.2; "
                 + "iw dev " + iface + " set type __ap 2>/dev/null; "
-                + "ip link set " + iface + " up", r);
-        // 若后台 ifaceconfig_wlan 在驱动刚加载时把接口切成 managed，立即复核并切回 __ap
-        Cmd apType = exec(s, "iw dev " + iface + " info 2>/dev/null | grep -i 'type AP'", r);
-        if (!apType.ok() || apType.out.isEmpty()) {
-            exec(s, "ip link set " + iface + " down 2>/dev/null; "
-                    + "iw dev " + iface + " set type __ap 2>/dev/null; "
-                    + "ip link set " + iface + " up", r);
-        }
+                + "fi; ip link set " + iface + " up 2>/dev/null", r);
     }
 
     /** 构造 3110/3092 qcacld-3.0 驱动加载命令（显式传 country_code=CN 解锁 5GHz 非 DFS 信道，供 JVM 单测校验）。 */
@@ -1211,19 +1249,24 @@ public final class GuestSoftApLauncher {
                 + "|| command -v /system/bin/hostapd || command -v hostapd); "
                 + ": > /data/local/tmp/hostapd.log; nohup \"$HP\" " + confPath
                 + " </dev/null >/data/local/tmp/hostapd.log 2>&1 &", null, null);
-        try { Thread.sleep(1200L); } catch (InterruptedException ignored) { }
-        long deadline = android.os.SystemClock.elapsedRealtime() + 3800L;
+        // 用 200ms 快速轮询替代 1200ms+600ms 固定死等，同时核查 hostapd 存活 + iw 真实 AP 广播
+        try { Thread.sleep(250L); } catch (InterruptedException ignored) { }
+        long deadline = android.os.SystemClock.elapsedRealtime() + 4250L;
+        String safeIface = sanitizeApIface(iface);
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
-            Cmd hp = exec(s, "pidof hostapd >/dev/null 2>&1 && echo running || ps -A | grep '[h]ostapd' | head -1", r);
-            if (hp.ok() && !hp.out.isEmpty()) {
-                try { Thread.sleep(600L); } catch (InterruptedException ignored) { break; }
-                Cmd hpConfirm = exec(s, "pidof hostapd >/dev/null 2>&1 && echo running || ps -A | grep '[h]ostapd' | head -1", r);
-                if (hpConfirm.ok() && !hpConfirm.out.isEmpty()) {
-                    return true;
-                }
+            StringBuilder checkOut = new StringBuilder();
+            exec2(s, "(pidof hostapd >/dev/null 2>&1 || ps -A | grep -q '[h]ostapd') && "
+                    + "echo HP_OK && iw dev " + safeIface + " info 2>/dev/null | grep -iE 'ssid|type'", checkOut, null);
+            String outStr = checkOut.toString();
+            if (outStr.contains("HP_OK") && isIwApInfoHealthy(outStr, currentSsid)) {
+                return true;
+            }
+            if (!outStr.contains("HP_OK")
+                    && android.os.SystemClock.elapsedRealtime() > deadline - 3300L) {
+                // 启动超过 ~1s 仍无 hostapd 进程，说明已快速退出，无需再傻等到 4.5s
                 break;
             }
-            try { Thread.sleep(500L); } catch (InterruptedException ignored) { break; }
+            try { Thread.sleep(200L); } catch (InterruptedException ignored) { break; }
         }
         String rawLog = readRawLog(s, "/data/local/tmp/hostapd.log");
         if (!rawLog.isEmpty()) {
@@ -1332,8 +1375,10 @@ public final class GuestSoftApLauncher {
         }
     }
 
-    /** 异步关闭本机自建 AP（关闭「车机热点自启」开关时清理 hostapd / dnsmasq 与 192.168.77.1）。 */
+    /** 异步关闭本机自建 AP（关闭「车机热点自启」开关或熄火时清理 hostapd / dnsmasq、mDNS 组播与 192.168.77.1）。 */
     public static void stopLocalApAsync() {
+        DirectedBonjour.stop();
+        lastVerifiedHealthyAt = 0L;
         if (!ApInfoBridge.isLocalApUp()) {
             return;
         }
@@ -1673,6 +1718,37 @@ public final class GuestSoftApLauncher {
      * - 255.255.255.255/32 只写进专用 table 77 且仅由 `oif <iface> lookup 77 pref 8998` 命中，
      *   绝不写入全局 main/table 97 或全局 ip rule，避免影响车机 eth0/eth1(T-BOX/SOME-IP/AVB) 正常通信。
      */
+    /** AP 已就绪后在后台异步补齐 VPN appops 与开机恢复无障碍权限，不阻塞 CarPlay 建链首帧。 */
+    private static void schedulePostReadyPermissionsAsync(final android.content.Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        final android.content.Context app = ctx.getApplicationContext();
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(200L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            Object s = null;
+            try {
+                final Reporter r = line -> Log.i(TAG, line);
+                s = connect(null, r);
+                if (s != null) {
+                    grantVpnAppOpsOnSession(s, app, r);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (s != null) {
+                    try { invoke(s, "disconnect"); } catch (Throwable ignored) { }
+                }
+            }
+        }, "CarUp-PostApPerms");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private static void configureLocalApRoutingOnSession(Object s, String iface, Reporter r) {
         if (s == null) {
             return;
@@ -1680,6 +1756,7 @@ public final class GuestSoftApLauncher {
         String safeIface = sanitizeApIface(iface);
         String subnet = AP_IP.substring(0, AP_IP.lastIndexOf('.')) + ".0/24";
         String env = "export PATH=/system/bin:/vendor/bin:/system/xbin:/sbin:$PATH; ";
+        // 合并为单条复合 SSH 命令（原 4 次串行 SSH → 1 次），省 ~300–500ms 且零额外诊断开销
         exec(s, env
                 + "ip route replace " + subnet + " dev " + safeIface + " proto static scope link table 77 2>/dev/null; "
                 + "ip route replace 224.0.0.251/32 dev " + safeIface + " proto static scope link table 77 2>/dev/null; "
@@ -1693,8 +1770,7 @@ public final class GuestSoftApLauncher {
                 + "ip route replace 224.0.0.251/32 dev " + safeIface + " proto static scope link table 97 2>/dev/null; "
                 + "ip route del 255.255.255.255/32 table 97 2>/dev/null; "
                 + "ip -6 route replace fe80::/64 dev " + safeIface + " proto static metric 1024 table 97 2>/dev/null; "
-                + "ip -6 route replace ff02::fb/128 dev " + safeIface + " proto static metric 1024 table 97 2>/dev/null", r);
-        exec(s, env
+                + "ip -6 route replace ff02::fb/128 dev " + safeIface + " proto static metric 1024 table 97 2>/dev/null; "
                 + "ip rule del oif " + safeIface + " lookup 77 2>/dev/null; "
                 + "ip rule add oif " + safeIface + " lookup 77 pref 8998 2>/dev/null; "
                 + "ip rule del oif " + safeIface + " lookup main 2>/dev/null; "
@@ -1708,8 +1784,7 @@ public final class GuestSoftApLauncher {
                 + "ip -6 rule del oif " + safeIface + " lookup main 2>/dev/null; "
                 + "ip -6 rule add oif " + safeIface + " lookup main pref 9000 2>/dev/null; "
                 + "ip -6 rule del to ff02::fb/128 lookup main 2>/dev/null; "
-                + "ip -6 rule add to ff02::fb/128 lookup main pref 9001 2>/dev/null", r);
-        exec(s, env
+                + "ip -6 rule add to ff02::fb/128 lookup main pref 9001 2>/dev/null; "
                 + "echo 0 > /proc/sys/net/ipv4/conf/all/rp_filter 2>/dev/null; "
                 + "echo 0 > /proc/sys/net/ipv4/conf/" + safeIface + "/rp_filter 2>/dev/null; "
                 + "iptables -w -C INPUT -i " + safeIface + " -j ACCEPT 2>/dev/null || iptables -w -I INPUT 1 -i " + safeIface + " -j ACCEPT 2>/dev/null; "
@@ -1718,7 +1793,6 @@ public final class GuestSoftApLauncher {
                 + "ip6tables -w -C OUTPUT -o " + safeIface + " -j ACCEPT 2>/dev/null || ip6tables -w -I OUTPUT 1 -o " + safeIface + " -j ACCEPT 2>/dev/null; "
                 + "iw dev " + safeIface + " set power_save off 2>/dev/null; "
                 + "chmod 666 /data/local/tmp/dnsmasq.leases 2>/dev/null", r);
-        exec(s, env + "ip rule 2>/dev/null | grep -E '8998|9000|9001|9002'", r);
         sRoutingApplied = true;
     }
 
@@ -1801,12 +1875,6 @@ public final class GuestSoftApLauncher {
             if (s == null) {
                 return false;
             }
-            configureLocalApRoutingOnSession(s, targetIface, r);
-            if (needVpn) {
-                grantVpnAppOpsOnSession(s, ctx, r);
-            } else {
-                enableAutoStartAccessibilityOnSession(s, ctx, r);
-            }
             String targetSsid = null;
             String targetPass = null;
             if (ctx != null) {
@@ -1833,17 +1901,24 @@ public final class GuestSoftApLauncher {
                 teardownCrippledApOnSession(s, targetIface);
                 return false;
             }
+            // 先执行单条 5 项全检；仅当策略路由缺失时才补下路由，避免每次热启动多跑 4 条冗余路由命令
             String failReason = verifyApLiveAndCompleteOnSession(s, targetIface, targetSsid, false, r);
+            if ("策略路由规则未生效".equals(failReason)) {
+                configureLocalApRoutingOnSession(s, targetIface, r);
+                failReason = verifyApLiveAndCompleteOnSession(s, targetIface, targetSsid, false, r);
+            } else if (failReason == null) {
+                sRoutingApplied = true;
+            }
             if (failReason != null && (failReason.contains("dnsmasq") || failReason.contains("DHCP"))) {
                 r.log("⚠ 复用核检发现仅 DHCP 异常（" + failReason + "），尝试原地恢复 dnsmasq 并复核...");
                 exec2(s, "killall -9 dnsmasq 2>/dev/null; rm -f /data/local/tmp/dnsmasq.pid", null, null);
                 exec2(s, buildDnsmasqCommand(targetIface, true), null, null);
-                try { Thread.sleep(900L); } catch (InterruptedException ignored) { }
+                pollDnsmasqReadyOnSession(s, 1500L);
                 failReason = verifyApLiveAndCompleteOnSession(s, targetIface, targetSsid, false, r);
                 if (failReason != null && (failReason.contains("dnsmasq") || failReason.contains("DHCP"))) {
                     exec2(s, "killall -9 dnsmasq 2>/dev/null; rm -f /data/local/tmp/dnsmasq.pid", null, null);
                     exec2(s, buildDnsmasqCommand(targetIface, false), null, null);
-                    try { Thread.sleep(900L); } catch (InterruptedException ignored) { }
+                    pollDnsmasqReadyOnSession(s, 1500L);
                     failReason = verifyApLiveAndCompleteOnSession(s, targetIface, targetSsid, false, r);
                 }
             }
@@ -1853,6 +1928,9 @@ public final class GuestSoftApLauncher {
                 return false;
             }
             lastVerifiedHealthyAt = android.os.SystemClock.elapsedRealtime();
+            if (needVpn || !sA11yEnabledAttempted) {
+                schedulePostReadyPermissionsAsync(ctx);
+            }
             r.log("✓ 既有 AP 5 项全检通过（IP/hostapd/AP广播/DHCP67/策略路由全部正常）");
             return true;
         } catch (Throwable ex) {

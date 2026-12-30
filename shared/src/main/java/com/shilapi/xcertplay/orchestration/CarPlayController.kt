@@ -1481,6 +1481,7 @@ class CarPlayController(
                 null
             }
             val tboxBackend = hotspotInfo.backend == WirelessHotspotBackend.TBOX
+            val needsDirectedBonjour = hostAddressText == "192.168.77.1"
             val bonjourClient = CarPlayBonjour(
                 context = appContext,
                 config = activeAirPlayConfig,
@@ -1488,6 +1489,8 @@ class CarPlayController(
                 advertisedHost = hostAddress.hostAddress,
                 // 参照实现 ny: (p20.q == TBOX) ? 1 : 0 —— 只有 TBOX 后端才只解析 IPv4
                 ipv4Only = tboxBackend,
+                // HS5 自起 AP (192.168.77.1) 同样依赖 DirectedBonjour 投递 _carplay-ctrl 定向探测
+                acceptExternalProbes = tboxBackend || needsDirectedBonjour,
                 // 参照实现 qy case 3（qy.java:44-48、ny，字节码 491）：只有 TBOX 后端且有活动会话才判「不活跃」，
                 // 其余后端会话进行中照常解析与探测。
                 // 运行过期（代际不符）仍判不活跃：真正的停止由 closeWirelessStack() → close() 负责，
@@ -1516,7 +1519,6 @@ class CarPlayController(
                     address,
                 )
             }
-            val needsDirectedBonjour = hostAddressText == "192.168.77.1"
             if (needsDirectedBonjour) {
                 DirectedBonjour.start(appContext)
                 DirectedBonjour.triggerImmediateBurst()
@@ -2455,8 +2457,10 @@ class CarPlayController(
                         break
                     }
                 }
+                val allowQisiFallback = !com.carup.car.wireless.GuestSoftApLauncher.isLaunching() &&
+                    !(Hs5DevicePolicy.isHs5ExclusiveApDevice(appContext) && Hs5DevicePolicy.isAutoApEnabled(appContext))
                 liveIface = Hs5DevicePolicy.activeLocalApIface(appContext)
-                    ?: runCatching { QisiApPath.findAp()?.name }.getOrNull()
+                    ?: if (allowQisiFallback) runCatching { QisiApPath.findAp()?.name }.getOrNull() else null
                 if (liveIface != null && (!hasSelfProvider || !Hs5DevicePolicy.isAutoApEnabled(appContext))) break
                 if (liveIface != null && selfProviderResult == null) break
                 if (System.nanoTime() >= deadlineNanos) break

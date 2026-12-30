@@ -1301,6 +1301,9 @@ private class AudioRenderer(
     fun isMediaChannel(): Boolean =
         resolveMerchantStreamFocusPolicy(format.audioType, resolveChannelSelection()).isMedia
 
+    private fun isPhoneChannel(): Boolean =
+        resolveChannelSelection().channel == AudioChannel.PHONE
+
     fun reacquireFocus(reason: String) {
         if (!running || !started || !audioFocusEnabled()) return
         requestStreamAudioFocus(reason)
@@ -1947,14 +1950,18 @@ private class AudioRenderer(
         if (AudioFocusGate.shouldDropPcm(audioFocusEnabled(), !focusGranted.get())) {
             val nowMs = android.os.SystemClock.elapsedRealtime()
             if (AudioFocusGate.shouldRetryMediaFocusOnPcm(
-                    isMediaChannel = isMediaChannel(),
-                    canReacquire = canReacquireMediaFocus(),
+                    isMediaChannel = isMediaChannel() || isPhoneChannel(),
+                    canReacquire = if (isPhoneChannel()) true else canReacquireMediaFocus(),
                     nowMs = nowMs,
                     lastRetryMs = lastMediaFocusRetryAtMs,
                 )
             ) {
                 lastMediaFocusRetryAtMs = nowMs
-                requestStreamAudioFocus("media pcm resumed")
+                if (isPhoneChannel()) {
+                    requestStreamAudioFocus("phone pcm resumed")
+                } else {
+                    requestStreamAudioFocus("media pcm resumed")
+                }
             }
             if (AudioFocusGate.shouldDropPcm(audioFocusEnabled(), !focusGranted.get())) {
                 if (nowMs - lastFocusDropLogAtMs > 3000L) {

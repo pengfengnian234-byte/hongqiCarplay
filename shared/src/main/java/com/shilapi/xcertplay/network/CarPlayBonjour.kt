@@ -116,6 +116,7 @@ class CarPlayBonjour(
     private val onEvent: (CarPlayBonjourEvent) -> Unit = {},
     private val shouldContinue: () -> Boolean = { true },
     private val ipv4Only: Boolean = false,
+    private val acceptExternalProbes: Boolean = ipv4Only,
     private val socketBinder: ((Socket) -> Unit)? = null,
 ) : Closeable {
     private val nsdManager = (context.applicationContext ?: context)
@@ -320,7 +321,7 @@ class CarPlayBonjour(
         endpoint: CarPlayBonjourEndpoint,
         address: InetAddress,
     ) {
-        if (closed || !ipv4Only) return
+        if (closed || !acceptExternalProbes) return
         if (endpoint.port !in 1..65535) return
         val host = strictIpv4Host(endpoint.host) ?: return
         synchronized(lifecycleLock) {

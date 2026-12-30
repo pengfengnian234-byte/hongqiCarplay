@@ -1,14 +1,14 @@
 {
-  "tag_name": "v2.743",
-  "name": "红旗车联 v2.743",
-  "published_at": "2026-12-30T00:06:37Z",
-  "body": "### 红旗车联 v2.743（2026-12-30）\n\n#### 1. 基于 3110 & 3092 原厂固件逐二进制实证，根治自启 5GHz AP 连接与残缺热点问题\n- **修复 `dnsmasq 2.51` 死网关/死 DNS 与 DHCP 丢包**：补齐 `--dhcp-option=3 --dhcp-option=6 --dhcp-authoritative --user=root --no-resolv --no-poll --no-hosts`，阻止下发不可达网关与死 DNS 导致 iPhone 报「无互联网连接 / 无法加入网络」，并在启动前强制清理旧 PID 与残留进程。\n- **专用 `table 77` 隔离广播策略路由（零影响车机）**：仅对 `oif <iface>` 匹配 `table 77` 放行 `255.255.255.255/32` 广播，不写入全局路由表，完全不影响车机 `eth0`/`eth1`（T-BOX/SOME-IP/AVB）。\n- **对齐 3110/3092 固件驱动与 `hostapd` 解析表**：加载 `wlan.ko` 显式传 `country_code=CN` 解锁 5GHz 非 DFS 信道（`ch149 → ch36 → ch44`）；先停 `ifaceconfig_wlan` 直接创建 `wlan1 type __ap` 消除抢建竞态与 5 秒关机窗口；保留 `ieee80211n=1`、`wmm_enabled=1` 与 Apple CarPlay IE（`vendor_elements=dd0800A0400000020022`，降级 802.11a 仍保留），剔除固件未编译的 `interworking` 项，并在重启 `hostapd` 间留出 0.3s HIDL 注销窗口。\n- **严格 5 项端到端验活 + 安全闸（绝不放行残缺 AP）**：无论新拉还是复用既有 `192.168.77.1`，均同步校验「IP + `hostapd` + `iw type AP`/目标 SSID + `dnsmasq`/UDP 67 端口 + 策略路由」及凭据一致，缺任一项立刻彻底清理孤儿 IP；3090/3092/3110 统一走 root 自起 AP，永不因慢冷启动自动关闭「自启 AP」开关，同时对驱动重载（10 分钟冷却）、后台追试（3 轮封顶）、看门狗强拆（3 分钟冷却/最多 2 次）加安全闸。\n- **固定同机 WPA2 密码**：按车机硬件标识派生每车唯一 10 位密码，覆盖升级或重装不再密码飘移。\n\n#### 2. 开机 / 隔夜唤醒自启与底层静默在线更新\n- **无障碍拉活 + 保活服务兜底自起 AP**：激活 `AutoStartAccessibilityService` 并在 `CarUpKeepAliveService` 启动/系统重建时自动预热 5GHz AP，解决冷启动 `BOOT_COMPLETED` 延迟或隔夜 STR 唤醒未自启的问题。\n- **绕过车机系统安装器拦截的静默在线更新**：在红旗 HS5 上点击在线更新「立即安装」直接通过本机 `dropbear` root 执行 `pm install -r` 后台覆盖安装，装完自动重启红旗车联（需先手动安装本版 `v2.743`，后续版本即可一键静默升级）。\n\n#### 3. App 内蓝牙配对与连接前权限/设备流程完善\n- **App 内蓝牙配对弹窗**：无需跳转系统蓝牙设置，弹窗内自动开蓝牙、开启 120 秒可被发现并显示车机蓝牙名、扫描附近设备（iPhone 优先置顶）一键配对或移除旧设备，配完即连 CarPlay。\n- **指定设备自动发起连接 + 蓝牙关闭自动开启**：首页、设置页、重连页或配对弹窗指定首选手机后若未连接主屏立即自动连 CarPlay；无线连接前若蓝牙关闭自动打开并续连。\n- **连接前逐项检权与热点校验**：依次核查麦克风、蓝牙/附近设备、定位、VPN 与手动热点信息，缺失逐项申请，被拒后弹窗引导跳转系统对应设置页。\n\n#### 4. 3110 & 3092 实车 CarPlay 专项修复\n- **修正 3110 `ACTION_FAW_POWER` 反转并补齐 3092 `POWER_IGN` 熄火恢复**：3110 按 `0=息屏(1档)`/`1=亮屏`/`2=熄火(2档)`、3092 按 `POWER_IGN (vign=0/1)` 准确熄火恢复车机原厂蓝牙。\n- **仪表未推流不盖黑窗 + HS5 仪表帧率 ≤30 FPS + 蓝牙双 Profile 完整恢复**：`A2DP_SINK` 与 `HEADSET_CLIENT` 均恢复完成后才清待恢复名单。\n\n- **安装包**：`HongqiCarLink-v2.743-20261229-release.apk`（42.38 MB）\n- **SHA-256**：`DF09F42FF9F178D58D7BEDDAFDC2BC700D469C4EB92DBC7510D86EDEFC8592A9`\n",
+  "tag_name": "v2.744",
+  "name": "红旗车联 v2.744",
+  "published_at": "2026-12-30T03:52:02Z",
+  "body": "### 红旗车联 v2.744（2026-12-30）\n\n#### 1. 修复未刷 V14 原厂双表盘仪表地图左侧被转速表圈遮挡的缺陷\n- **双表盘表圈安全避让等比居中**：未刷 V14 的原厂双表盘仪表（`1030×509`）及平板模拟副屏（`1030×508`）显示 `1920×720` CarPlay Ultra 导航地图时，左右各增加 `115px` 圆形表圈安全避让内边距，按精确 `8:3` 等比居中渲染为 `800×300`（`left=115, top=105`），左上角转向卡片与左下角到达时间/里程完整露出，彻底消除左转速表圈遮挡，零变形、零裁切。\n- **V14 全屏与普通 CarPlay 零影响**：已刷 V14（`1920×720`）与普通 CarPlay（`1030×508`）安全内边距仍为 `0`，保持 1:1 全幅铺满。\n\n#### 2. 自启 AP 与无线 CarPlay 连线深度提速优化\n- **修复定向 mDNS（`DirectedBonjour`）探针静默丢弃与唤醒失效**：`CarPlayBonjour` 允许自启 AP 路径接收 `192.168.77.1` 定向探测；`DirectedBonjour` 清理旧终端缓存、睡眠/重建 AP 后按网卡索引自动重绑多播套接字，并在 400ms 控流查询前主动向已连客户端推送 `_airplay._tcp`；停止自启 AP 时同步停止定向 mDNS。\n- **消除蓝牙关闭自动开启死锁**：无线连线前若系统蓝牙处于关闭状态，由单次 1.4 秒盲等升级为 300ms 轮询（最长 10 秒），蓝牙就绪立即续连。\n- **阻断 `QisiApPath` 抢占 `wlan0` 竞态**：HS5 专属自启 AP 启动中或已启用期间跳过 `QisiApPath` 探测，避免误连车机原厂热点。\n- **冷启动自启 AP 提速约 4.5～6.5 秒**：策略路由（4→1 次 SSH）与 5 项健康校验（6→1 次复合标签校验）合并执行；驱动/接口/`hostapd`/`dnsmasq` 盲等改为 150～200ms 轮询；VPN/无障碍权限授权后移至 AP 就绪后异步执行；复用既有热点先验活再补路由。\n- **通话音频焦点与 iAP2 握手优化**：允许通话/微信语音通道（stream 100）在 PCM 恢复时重申音频焦点；iAP2 握手期接收轮询缩短至 20ms 加快首帧出图。\n\n#### 3. 蓝牙配对列表智能过滤仅显示 iPhone\n- 始终隐藏非手机蓝牙设备（耳机/音箱/OBD 等），通过 Apple CarPlay/iAP2 UUID 精准识别已配对改名 iPhone，弹窗顶部新增「仅看 iPhone / 全部手机」快捷切换胶囊（默认仅看 iPhone）。\n\n- **安装包**：`HongqiCarLink-v2.744-20261230-release.apk`（42.39 MB）\n- **SHA-256**：`19D16703F4DD7C98D832CCC0787EB674EEE322FDF8652F972B7955F7EEE045E3`\n",
   "assets": [
     {
-      "name": "HongqiCarLink-v2.743-20261229-release.apk",
-      "size": 44440341,
-      "digest": "sha256:df09f42ff9f178d58d7beddafdc2bc700d469c4eb92dbc7510d86edefc8592a9",
-      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.743/HongqiCarLink-v2.743-20261229-release.apk"
+      "name": "HongqiCarLink-v2.744-20261230-release.apk",
+      "size": 44445685,
+      "digest": "sha256:19d16703f4dd7c98d832ccc0787eb674eee322fdf8652f972b7955f7eee045e3",
+      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.744/HongqiCarLink-v2.744-20261230-release.apk"
     }
   ]
 }

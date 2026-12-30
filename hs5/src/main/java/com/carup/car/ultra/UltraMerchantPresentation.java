@@ -684,8 +684,9 @@ public final class UltraMerchantPresentation extends Presentation {
 
     /**
      * 计算 TextureView 等比例完整适配（fit-center）所需的附加缩放因子 {sx, sy}（纯数学，供 JVM 单测）。
-     * TextureView 默认会把 srcW×srcH 非等比拉伸到 viewW×viewH，施加 (sx, sy) 后恢复严格等比完整显示，
-     * 绝不裁切左右导航卡与 ETA，上下自然留黑边。
+     * TextureView 默认会把 srcW×srcH 非等比拉伸到 viewW×viewH，施加 (sx, sy) 后恢复严格等比完整显示；
+     * 未刷 V14 双表盘模拟副屏（1030×508）播放 1920×720 Ultra 流时与物理仪表共用
+     * {@link MerchantClusterHostLayout#computeFitScale} 左右表圈安全内边距（800×300，居中避开左右圆形表圈）。
      */
     static float[] computeTextureFitCenterScale(int viewW, int viewH, int srcW, int srcH) {
         if (viewW <= 0 || viewH <= 0 || srcW <= 0 || srcH <= 0) {
@@ -693,7 +694,7 @@ public final class UltraMerchantPresentation extends Presentation {
         }
         float scaleX = (float) viewW / srcW;
         float scaleY = (float) viewH / srcH;
-        float fitScale = Math.min(scaleX, scaleY);
+        float fitScale = MerchantClusterHostLayout.computeFitScale(viewW, viewH, srcW, srcH);
         return new float[]{fitScale / scaleX, fitScale / scaleY};
     }
 

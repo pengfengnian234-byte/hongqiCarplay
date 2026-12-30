@@ -2,6 +2,7 @@ package com.shilapi.xcertplay.ui.settings
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
@@ -14,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,29 +54,60 @@ internal data class BtDeviceItem(
     val name: String,
     val address: String,
     val bondState: Int,
+    val deviceClass: Int = BluetoothClass.Device.PHONE_SMART,
+    val hasAppleCarPlayUuid: Boolean = false,
 )
 
 internal object InAppBluetoothPairingLogic {
-    fun normalizeAndSort(items: List<BtDeviceItem>): List<BtDeviceItem> {
+    const val APPLE_IAP2_ACCESSORY_UUID = "00000000-deca-fade-deca-deafdecacafe"
+    const val APPLE_IAP2_DEVICE_UUID = "00000000-deca-fade-deca-deafdecacaff"
+
+    fun hasAppleUuid(uuids: Iterable<String>): Boolean =
+        uuids.any { u ->
+            val low = u.trim().lowercase()
+            low == APPLE_IAP2_ACCESSORY_UUID || low == APPLE_IAP2_DEVICE_UUID
+        }
+
+    fun isPhoneDevice(item: BtDeviceItem): Boolean =
+        item.deviceClass == BluetoothClass.Device.PHONE_SMART || item.hasAppleCarPlayUuid
+
+    fun isIphoneCandidate(item: BtDeviceItem): Boolean =
+        item.hasAppleCarPlayUuid || isLikelyIphone(item.name)
+
+    fun filterAndSort(
+        items: List<BtDeviceItem>,
+        onlyIphone: Boolean,
+        preferredBtMac: String = "",
+    ): List<BtDeviceItem> {
+        val pref = preferredBtMac.trim().uppercase()
         val byMac = LinkedHashMap<String, BtDeviceItem>()
         for (item in items) {
             val mac = item.address.trim().uppercase()
             val name = item.name.trim()
             if (mac.isEmpty() || name.isEmpty()) continue
+            val keepAsPreferred = pref.isNotEmpty() && mac == pref
+            if (!isPhoneDevice(item) && !keepAsPreferred) continue
+            if (onlyIphone && !isIphoneCandidate(item) && !keepAsPreferred) continue
             val existing = byMac[mac]
-            if (existing == null || item.bondState == BluetoothDevice.BOND_BONDED) {
-                byMac[mac] = item.copy(name = name, address = mac)
+            if (existing == null || item.bondState == BluetoothDevice.BOND_BONDED || item.hasAppleCarPlayUuid) {
+                byMac[mac] = item.copy(
+                    name = name,
+                    address = mac,
+                    hasAppleCarPlayUuid = item.hasAppleCarPlayUuid || (existing?.hasAppleCarPlayUuid == true),
+                )
             }
         }
         return byMac.values.sortedWith(
-            compareByDescending<BtDeviceItem> { isLikelyIphone(it.name) }
+            compareByDescending<BtDeviceItem> { pref.isNotEmpty() && it.address == pref }
+                .thenByDescending { it.hasAppleCarPlayUuid }
+                .thenByDescending { isLikelyIphone(it.name) }
                 .thenBy { it.name.lowercase() },
         )
     }
 
     fun isLikelyIphone(name: String): Boolean {
         val low = name.lowercase()
-        return low.contains("iphone") || low.contains("apple") || low.contains("ios")
+        return low.contains("iphone") || low.contains("apple") || low.contains("ios") || low.contains("苹果")
     }
 }
 
@@ -95,28 +128,41 @@ fun InAppBluetoothPairingDialog(
             bm?.adapter ?: @Suppress("DEPRECATION") BluetoothAdapter.getDefaultAdapter()
         }.getOrNull()
     }
+    var onlyIphone by remember { mutableStateOf(true) }
     var btEnabled by remember { mutableStateOf(adapter?.isEnabled == true) }
     var scanning by remember { mutableStateOf(false) }
     var discoverableReady by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf("正在准备车机蓝牙…") }
     var localName by remember { mutableStateOf(runCatching { adapter?.name }.getOrNull().orEmpty().ifBlank { "红旗车机" }) }
-    val bondedList = remember { mutableStateListOf<BtDeviceItem>() }
-    val discoveredList = remember { mutableStateListOf<BtDeviceItem>() }
+    val rawBonded = remember { mutableStateListOf<BtDeviceItem>() }
+    val rawDiscovered = remember { mutableStateListOf<BtDeviceItem>() }
+
+    fun toBtItem(dev: BluetoothDevice, bondOverride: Int? = null): BtDeviceItem? {
+        val mac = dev.address?.uppercase().orEmpty()
+        val name = runCatching { dev.name }.getOrNull().orEmpty().trim()
+        if (mac.isEmpty() || name.isEmpty()) return null
+        val devClass = runCatching { dev.bluetoothClass?.deviceClass ?: 0 }.getOrDefault(0)
+        val uuids = runCatching { dev.uuids?.map { it.uuid.toString() }.orEmpty() }.getOrDefault(emptyList())
+        val bond = bondOverride ?: runCatching { dev.bondState }.getOrDefault(BluetoothDevice.BOND_NONE)
+        return BtDeviceItem(
+            name = name,
+            address = mac,
+            bondState = bond,
+            deviceClass = devClass,
+            hasAppleCarPlayUuid = InAppBluetoothPairingLogic.hasAppleUuid(uuids),
+        )
+    }
 
     fun reloadBonded() {
         val raw = runCatching {
-            adapter?.bondedDevices.orEmpty().map { dev ->
-                BtDeviceItem(
-                    name = runCatching { dev.name }.getOrNull().orEmpty().ifBlank { dev.address },
-                    address = dev.address,
-                    bondState = BluetoothDevice.BOND_BONDED,
-                )
+            adapter?.bondedDevices.orEmpty().mapNotNull { dev ->
+                toBtItem(dev, BluetoothDevice.BOND_BONDED)
             }
         }.getOrDefault(emptyList())
-        bondedList.clear()
-        bondedList.addAll(InAppBluetoothPairingLogic.normalizeAndSort(raw))
-        val bondedMacs = bondedList.map { it.address }.toSet()
-        discoveredList.removeAll { it.address in bondedMacs }
+        rawBonded.clear()
+        rawBonded.addAll(raw)
+        val bondedMacs = raw.map { it.address }.toSet()
+        rawDiscovered.removeAll { it.address in bondedMacs }
         onBondedListChanged()
     }
 
@@ -156,7 +202,7 @@ fun InAppBluetoothPairingDialog(
             scanning = false
         }
         statusMsg = if (scanning) {
-            "正在扫描附近手机（iPhone 也可直接搜索「$localName」配对）"
+            "正在扫描附近 iPhone（也可在手机蓝牙中直接搜索「$localName」配对）"
         } else {
             "请在 iPhone 蓝牙中搜索「$localName」进行配对"
         }
@@ -189,24 +235,15 @@ fun InAppBluetoothPairingDialog(
                             @Suppress("DEPRECATION")
                             intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
                         } ?: return
-                        val name = runCatching { dev.name }.getOrNull().orEmpty().trim()
-                        val mac = dev.address?.uppercase().orEmpty()
-                        if (name.isEmpty() || mac.isEmpty()) return
-                        if (bondedList.any { it.address == mac }) return
-                        val bond = runCatching { dev.bondState }.getOrDefault(BluetoothDevice.BOND_NONE)
-                        val updated = InAppBluetoothPairingLogic.normalizeAndSort(
-                            discoveredList.filterNot { it.address == mac } + BtDeviceItem(name, mac, bond),
-                        )
-                        discoveredList.clear()
-                        discoveredList.addAll(updated)
+                        val item = toBtItem(dev) ?: return
+                        if (rawBonded.any { it.address == item.address }) return
+                        val updated = rawDiscovered.filterNot { it.address == item.address } + item
+                        rawDiscovered.clear()
+                        rawDiscovered.addAll(updated)
                     }
                     BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
                         scanning = false
-                        statusMsg = if (discoveredList.isEmpty()) {
-                            "未发现新的附近设备，可在 iPhone 蓝牙中直接搜索「$localName」"
-                        } else {
-                            "扫描完成，点击设备即可发起配对"
-                        }
+                        statusMsg = "扫描完成，点击设备即可发起配对"
                     }
                     BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
                         val dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -221,11 +258,11 @@ fun InAppBluetoothPairingDialog(
                         when (state) {
                             BluetoothDevice.BOND_BONDING -> {
                                 statusMsg = "正在与「$name」配对，请在弹窗确认配对码…"
-                                val updated = discoveredList.map {
+                                val updated = rawDiscovered.map {
                                     if (it.address == mac) it.copy(bondState = BluetoothDevice.BOND_BONDING) else it
                                 }
-                                discoveredList.clear()
-                                discoveredList.addAll(updated)
+                                rawDiscovered.clear()
+                                rawDiscovered.addAll(updated)
                             }
                             BluetoothDevice.BOND_BONDED -> {
                                 statusMsg = "「$name」配对成功，正在自动连接 CarPlay…"
@@ -265,6 +302,9 @@ fun InAppBluetoothPairingDialog(
         }
     }
 
+    val bondedList = InAppBluetoothPairingLogic.filterAndSort(rawBonded, onlyIphone, preferredBtMac)
+    val discoveredList = InAppBluetoothPairingLogic.filterAndSort(rawDiscovered, onlyIphone, preferredBtMac)
+
     val bg = if (darkMode) Color(0xFF1A1922) else Color(0xFFFAF9FD)
     val cardBg = if (darkMode) Color(0xFF252431) else Color(0xFFF2F0F8)
     val border = if (darkMode) Color(0xFF39374A) else Color(0xFFE1DCEB)
@@ -277,8 +317,39 @@ fun InAppBluetoothPairingDialog(
         containerColor = bg,
         title = {
             Column {
-                Text("蓝牙配对与设备选择", color = textPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                Spacer(Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("蓝牙配对与设备选择", color = textPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(cardBg)
+                            .border(1.dp, border, RoundedCornerShape(16.dp))
+                            .padding(2.dp),
+                    ) {
+                        listOf(true to "仅看 iPhone", false to "全部手机").forEach { (flag, label) ->
+                            val active = (onlyIphone == flag)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (active) accent else Color.Transparent)
+                                    .clickable { onlyIphone = flag }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (active) Color.White else textMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
                 Text(
                     text = "车机蓝牙名：$localName" + if (discoverableReady) "（已开启可被发现）" else "",
                     color = accent,
@@ -305,7 +376,12 @@ fun InAppBluetoothPairingDialog(
                 ) {
                     if (bondedList.isNotEmpty()) {
                         item {
-                            Text("已配对设备（点击立即连接）", color = textMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (onlyIphone) "已配对 iPhone（点击立即连接）" else "已配对手机（点击立即连接）",
+                                color = textMuted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                         items(bondedList, key = { "b_${it.address}" }) { item ->
                             val isSelected = preferredBtMac.equals(item.address, ignoreCase = true)
@@ -343,12 +419,21 @@ fun InAppBluetoothPairingDialog(
                     }
                     item {
                         HorizontalDivider(color = border, modifier = Modifier.padding(vertical = 2.dp))
-                        Text("附近可配对设备", color = textMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (onlyIphone) "附近可配对 iPhone" else "附近可配对手机",
+                            color = textMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                     if (discoveredList.isEmpty()) {
                         item {
                             Text(
-                                text = if (scanning) "正在搜索附近蓝牙设备…" else "暂未搜到新设备，请确认 iPhone 已打开「设置 → 蓝牙」页面",
+                                text = when {
+                                    scanning -> "正在搜索附近手机…"
+                                    onlyIphone -> "暂未搜到新 iPhone；若手机改过不含 iPhone 的名字，可点右上角「全部手机」"
+                                    else -> "暂未搜到新手机，请确认 iPhone 已打开「设置 → 蓝牙」页面"
+                                },
                                 color = textMuted,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(vertical = 4.dp),

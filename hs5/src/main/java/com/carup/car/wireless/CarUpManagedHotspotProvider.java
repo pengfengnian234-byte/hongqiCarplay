@@ -80,7 +80,9 @@ public final class CarUpManagedHotspotProvider extends ContentProvider {
             return bundle;
         }
         String liveIface = Hs5DevicePolicy.activeLocalApIface(ctx);
-        if (liveIface == null) {
+        boolean allowQisiFallback = !GuestSoftApLauncher.isLaunching()
+                && !(Hs5DevicePolicy.isHs5ExclusiveApDevice(ctx) && managed);
+        if (liveIface == null && allowQisiFallback) {
             try {
                 QisiApPath.Ap qisiAp = QisiApPath.findAp();
                 if (qisiAp != null) {

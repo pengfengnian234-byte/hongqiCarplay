@@ -69,7 +69,7 @@ public final class DirectedBonjour {
     private static final long LOOP_INTERVAL_MS = 3_000L;
     private static final long SWEEP_INTERVAL_MS = 15_000L;
     private static final int MDNS_RECV_BUF_BYTES = 9_000;
-    private static final long CONTROL_QUERY_DEADLINE_MS = 1_000L;
+    private static final long CONTROL_QUERY_DEADLINE_MS = 400L;
     private static final int CONTROL_QUERY_MAX_PACKETS = 8;
     private static final long ENDPOINT_CACHE_TTL_MS = 60_000L;
     private static final int ENDPOINT_CACHE_MAX = 64;
@@ -112,9 +112,12 @@ public final class DirectedBonjour {
 
     public static void setControlEndpointListener(ControlEndpointListener listener) {
         controlListener = listener;
+        // 换新监听器（重连/新会话）时清空 60s 缓存，避免同 IP/端口的 iPhone 被旧缓存抑制不再投递
+        ENDPOINT_CACHE.clear();
     }
 
     public static void triggerImmediateBurst() {
+        ENDPOINT_CACHE.clear();
         burstUntilMs = System.currentTimeMillis() + 12_000L;
         synchronized (WAKE_LOCK) {
             WAKE_LOCK.notifyAll();
@@ -147,6 +150,7 @@ public final class DirectedBonjour {
         synchronized (DirectedBonjour.class) {
             started = false;
             controlListener = null;
+            ENDPOINT_CACHE.clear();
             synchronized (WAKE_LOCK) {
                 WAKE_LOCK.notifyAll();
             }
@@ -188,6 +192,7 @@ public final class DirectedBonjour {
                 pushMulticastAnnouncement(info);
 
                 if (!stations.isEmpty()) {
+                    // 先对全部站点非阻塞推一遍 _airplay._tcp，避免前一个失效租约的同步查询拖慢在线 iPhone
                     for (String ip : stations) {
                         if (!started || Hs5SessionState.isSessionActive()) {
                             break;
@@ -196,6 +201,11 @@ public final class DirectedBonjour {
                             pushToStation(ip, info);
                         } catch (Throwable ex) {
                             Log.w(TAG, "directed mDNS push to " + ip + " failed: " + ex);
+                        }
+                    }
+                    for (String ip : stations) {
+                        if (!started || Hs5SessionState.isSessionActive()) {
+                            break;
                         }
                         try {
                             queryStationControl(ip, controlTables);
@@ -238,7 +248,10 @@ public final class DirectedBonjour {
         MulticastSocket socket = null;
         while (started) {
             try {
-                socket = openMulticastResponderSocket();
+                NetworkInterface initialIf = findApNetworkInterface();
+                String boundIfName = initialIf != null ? initialIf.getName() : null;
+                int boundIfIndex = initialIf != null ? initialIf.getIndex() : -1;
+                socket = openMulticastResponderSocket(initialIf);
                 if (socket == null) {
                     Thread.sleep(2_000L);
                     continue;
@@ -249,6 +262,16 @@ public final class DirectedBonjour {
                     try {
                         socket.receive(pkt);
                     } catch (SocketTimeoutException timeout) {
+                        // 休眠唤醒或 AP 重建后 wlan1 的内核 ifindex 会变化；定期检查并重绑组播 Socket
+                        NetworkInterface currentIf = findApNetworkInterface();
+                        String curName = currentIf != null ? currentIf.getName() : null;
+                        int curIndex = currentIf != null ? currentIf.getIndex() : -1;
+                        if (curIndex != boundIfIndex
+                                || (curName == null ? boundIfName != null : !curName.equals(boundIfName))) {
+                            Log.i(TAG, "AP interface changed (" + boundIfName + "#" + boundIfIndex
+                                    + " -> " + curName + "#" + curIndex + "); rebinding mDNS responder");
+                            break;
+                        }
                         continue;
                     }
                     if (!started) {
@@ -286,14 +309,13 @@ public final class DirectedBonjour {
         }
     }
 
-    private static MulticastSocket openMulticastResponderSocket() {
+    private static MulticastSocket openMulticastResponderSocket(NetworkInterface apIf) {
         try {
             MulticastSocket sock = new MulticastSocket(null);
             sock.setReuseAddress(true);
             sock.setSoTimeout(2_000);
             sock.bind(new InetSocketAddress(MDNS_PORT));
             InetAddress group = InetAddress.getByName(MDNS_GROUP_V4);
-            NetworkInterface apIf = findApNetworkInterface();
             if (apIf != null) {
                 try {
                     sock.joinGroup(new InetSocketAddress(group, MDNS_PORT), apIf);
