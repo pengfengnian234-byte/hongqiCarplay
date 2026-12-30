@@ -2287,6 +2287,9 @@ class CarPlayHostActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             applyFullscreenMode()
+            if (mainStreamActive) {
+                com.carup.car.cluster.HqViewFocusHold.ensureHeld(this)
+            }
         } else {
             threeFingerDetector.reset()
             resetHostGestures()
@@ -2945,6 +2948,8 @@ class CarPlayHostActivity : ComponentActivity() {
         mainHandler.removeCallbacks(reapplyImmersiveRunnable)
         nightModeNudgeRunnable?.let { mainHandler.removeCallbacks(it) }
         nightModeNudgeRunnable = null
+        btEnablePollRunnable?.let { mainHandler.removeCallbacks(it) }
+        btEnablePollRunnable = null
         clusterPreviewSurface?.let { detachSurface(SCREEN_TYPE_ALT, it); it.release() }
         clusterPreviewSurface = null
         mainHandler.removeCallbacks(expireOldLogLines)
@@ -5613,6 +5618,8 @@ class CarPlayHostActivity : ComponentActivity() {
         mainHandler.removeCallbacks(applyDisplaySize)
         nightModeNudgeRunnable?.let { mainHandler.removeCallbacks(it) }
         nightModeNudgeRunnable = null
+        btEnablePollRunnable?.let { mainHandler.removeCallbacks(it) }
+        btEnablePollRunnable = null
         val oldController = controller
         val oldSink = sink
         // 收尾在这里做完（补上 activeAirPlaySession、HUD 电话复位与 Ultra 会话态），
@@ -6010,13 +6017,15 @@ class CarPlayHostActivity : ComponentActivity() {
     private fun maybeRevealMainStream() {
         mainHandler.removeCallbacks(revealMainStream)
         if (mainStreamActive || SCREEN_TYPE_MAIN !in activeScreenStreamTypes) return
-        val now = SystemClock.uptimeMillis()
-        val pending = synchronized(pendingScreenLogsLock) { pendingHandshakeLogs.isNotEmpty() }
-        val settledAt = if (pending || timelineDirty) now + LOG_FRAME_MILLIS else lastTimelinePublishAt + LOG_FRAME_MILLIS
-        val revealAt = minOf(settledAt, mainStreamReadyAt + MAIN_STREAM_REVEAL_MAX_WAIT_MILLIS)
-        if (revealAt > now) {
-            mainHandler.postDelayed(revealMainStream, revealAt - now)
-            return
+        if (debugLogsEnabled) {
+            val now = SystemClock.uptimeMillis()
+            val pending = synchronized(pendingScreenLogsLock) { pendingHandshakeLogs.isNotEmpty() }
+            val settledAt = if (pending || timelineDirty) now + LOG_FRAME_MILLIS else lastTimelinePublishAt + LOG_FRAME_MILLIS
+            val revealAt = minOf(settledAt, mainStreamReadyAt + MAIN_STREAM_REVEAL_MAX_WAIT_MILLIS)
+            if (revealAt > now) {
+                mainHandler.postDelayed(revealMainStream, revealAt - now)
+                return
+            }
         }
         mainStreamReadyAt = 0L
         mainStreamActive = true
@@ -6997,6 +7006,8 @@ class CarPlayHostActivity : ComponentActivity() {
         userInitiatedConnect = false
         controllerAsyncBuildInFlight = false
         connectStarting = false
+        btEnablePollRunnable?.let { mainHandler.removeCallbacks(it) }
+        btEnablePollRunnable = null
         hadLivePicture = false
         userLeftReconnectToHome = false
         reconnectAttempts = 0

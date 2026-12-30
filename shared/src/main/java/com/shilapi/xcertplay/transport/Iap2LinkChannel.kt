@@ -70,10 +70,12 @@ class Iap2LinkChannel private constructor(
             "iAP2 control payload exceeds ${Iap2LinkEngine.MAX_PAYLOAD_BYTES} bytes"
         }
         val copy = bytes.copyOf()
-        synchronized(lock) {
+        val queued = synchronized(lock) {
             if (terminated || closing) return false
-            return enqueueCommandLocked(Iap2LinkEngine.CONTROL_SESSION_ID, copy)
+            enqueueCommandLocked(Iap2LinkEngine.CONTROL_SESSION_ID, copy)
         }
+        if (queued) underlying.wakeRecv()
+        return queued
     }
 
     /**
@@ -86,14 +88,16 @@ class Iap2LinkChannel private constructor(
         }
         require(timeoutMillis >= 0) { "timeoutMillis must not be negative" }
         val copy = bytes.copyOf()
-        synchronized(lock) {
+        val queued = synchronized(lock) {
             waitFor(timeoutMillis) {
                 terminated || closing || hasCommandCapacityLocked(copy.size)
             }
             throwTerminalFailureLocked()
             if (terminated || closing) return false
-            return enqueueCommandLocked(Iap2LinkEngine.CONTROL_SESSION_ID, copy)
+            enqueueCommandLocked(Iap2LinkEngine.CONTROL_SESSION_ID, copy)
         }
+        if (queued) underlying.wakeRecv()
+        return queued
     }
 
     /** Queues one file-transfer-session datagram, waiting for bounded queue capacity. */
@@ -103,14 +107,16 @@ class Iap2LinkChannel private constructor(
         }
         require(timeoutMillis >= 0) { "timeoutMillis must not be negative" }
         val copy = bytes.copyOf()
-        synchronized(lock) {
+        val queued = synchronized(lock) {
             waitFor(timeoutMillis) {
                 terminated || closing || hasCommandCapacityLocked(copy.size)
             }
             throwTerminalFailureLocked()
             if (terminated || closing) return false
-            return enqueueCommandLocked(Iap2LinkEngine.FILE_TRANSFER_SESSION_ID, copy)
+            enqueueCommandLocked(Iap2LinkEngine.FILE_TRANSFER_SESSION_ID, copy)
         }
+        if (queued) underlying.wakeRecv()
+        return queued
     }
 
     /** Returns the next control payload; returns null on timeout or clean close, and throws on failure. */

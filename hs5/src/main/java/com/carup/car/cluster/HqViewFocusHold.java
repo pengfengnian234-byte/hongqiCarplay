@@ -120,6 +120,11 @@ public final class HqViewFocusHold {
         t.start();
     }
 
+    /** 当前 CarPlay 主屏会话是否正由本模块持有 PARK_ASSIST("17"/viewType=16) 视图焦点。 */
+    public static boolean isHeld() {
+        return HELD.get();
+    }
+
     static boolean isHeldForTest() {
         return HELD.get();
     }

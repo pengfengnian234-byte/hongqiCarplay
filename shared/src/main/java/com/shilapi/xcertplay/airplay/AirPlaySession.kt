@@ -4,6 +4,7 @@ import android.os.Looper
 import android.os.NetworkOnMainThreadException
 import android.util.Log
 import com.shilapi.xcertplay.mfi.MfiAuthenticator
+import com.shilapi.xcertplay.network.isDiagnosticLoggingEnabled
 import com.shilapi.xcertplay.transport.BlockingDuplexByteStream
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -95,8 +96,8 @@ class AirPlaySession(
     @Volatile private var teardownResponseStatus: Int? = null
     @Volatile private var teardownAckLatch = CountDownLatch(0)
     private var eventServer: ServerSocket? = null
-    private var eventSocket: Socket? = null
-    private var eventCipher: ControlCipher? = null
+    @Volatile private var eventSocket: Socket? = null
+    @Volatile private var eventCipher: ControlCipher? = null
     private var eventCseq = 0
     private var pendingNightMode: Boolean? = null
     private val firstTouchSendLogged = AtomicBoolean(false)
@@ -304,7 +305,7 @@ class AirPlaySession(
             "Content-Type: $PLIST_CONTENT_TYPE\r\n" +
             "Content-Length: ${body.size}\r\n" +
             "CSeq: $eventCseq\r\n\r\n"
-        trace("airplay event tx headers=$head bodyHex=${body.toHex()}")
+        trace { "airplay event tx headers=$head bodyHex=${body.toHex()}" }
         val bytes = cipher.encrypt(head.toByteArray(Charsets.US_ASCII) + body)
         val watchdog = if (offloadIfMainThread) {
             eventWriteQueue.scheduleWatchdog("command:${command["type"]}") {
@@ -621,7 +622,7 @@ class AirPlaySession(
                         "airplay rx ${request.method} ${request.path} cseq=$cseq body=${request.body.size}",
                         showInDebugOverlay,
                     )
-                    trace(controlRxTraceLine(path, request.headers, request.body))
+                    trace { controlRxTraceLine(path, request.headers, request.body) }
                     val response = try {
                         handle(request)
                     } catch (error: Exception) {
@@ -637,7 +638,7 @@ class AirPlaySession(
                         showInDebugOverlay,
                     )
                     val wire = RtspMessage.buildResponse(request, response)
-                    trace("airplay control tx wireHex=${wire.toHex()}")
+                    trace { "airplay control tx wireHex=${wire.toHex()}" }
                     synchronized(controlWriteLock) {
                         output.write(cipher?.encrypt(wire) ?: wire)
                         if (cipher == null && pairVerify.controlKeys != null) {
@@ -752,12 +753,23 @@ class AirPlaySession(
         }
     }
 
+    private fun isTraceEnabled(): Boolean {
+        val ctx = media.hostContextOrNull() ?: return true
+        return isDiagnosticLoggingEnabled(ctx)
+    }
+
     private fun trace(message: String) {
+        if (!isTraceEnabled()) return
         try {
             listener.onDebugLog("TRACE $message")
         } catch (error: Exception) {
             Log.w(TAG, "trace log callback failed", error)
         }
+    }
+
+    private inline fun trace(message: () -> String) {
+        if (!isTraceEnabled()) return
+        trace(message())
     }
 
     private fun handleSetup(request: RtspMessage.Request): RtspMessage.Response {
@@ -773,7 +785,7 @@ class AirPlaySession(
             val responseStreams = handleStreams(streams)
             debugLog("airplay SETUP response streams=$responseStreams")
             val body = BplistCodec.encode(linkedMapOf("streams" to responseStreams))
-            trace("airplay SETUP response bplistHex=${body.toHex()}")
+            trace { "airplay SETUP response bplistHex=${body.toHex()}" }
             return RtspMessage.Response(headers = mapOf("Content-Type" to PLIST_CONTENT_TYPE), body = body)
         }
 
@@ -1089,7 +1101,7 @@ class AirPlaySession(
             "airplay TEARDOWN types=$types activeBefore=$activeStreams " +
                 "body=${request.body.size} bytes payload=$decodedBody",
         )
-        trace("airplay TEARDOWN raw${request.body.size}Hex=${request.body.toHex()}")
+        trace { "airplay TEARDOWN raw${request.body.size}Hex=${request.body.toHex()}" }
 
         val vpController = videoPlaybackController
         val dictMap = asMap(decodedBody)
@@ -1221,6 +1233,8 @@ class AirPlaySession(
         try {
             val socket = server.accept()
             socket.setSoLinger(true, 0)
+            runCatching { socket.tcpNoDelay = true }
+            runCatching { socket.keepAlive = true }
             debugLog("airplay event connection accepted from ${socket.remoteSocketAddress}")
             eventSocket = socket
             val shared = pairVerify.shared
@@ -1272,7 +1286,7 @@ class AirPlaySession(
                     cipher.decrypt(encrypted)
                 } catch (error: Exception) {
                     Log.e(TAG, "airplay event decrypt failed encrypted=${encrypted.size}", error)
-                    continue
+                    break
                 }
                 encrypted = decrypted.rest
                 plaintext += decrypted.data
@@ -1287,11 +1301,11 @@ class AirPlaySession(
                     displayControl.responseStarted()
                     val result = RtspMessage.Response(status = 200)
                     val response = RtspMessage.buildResponse(message, result)
-                    trace(
+                    trace {
                         "airplay event rx headers=${message.headers} " +
-                            "bodyHex=${message.body.toHex()}",
-                    )
-                    trace("airplay event tx wireHex=${response.toHex()}")
+                            "bodyHex=${message.body.toHex()}"
+                    }
+                    trace { "airplay event tx wireHex=${response.toHex()}" }
                     writeSharedEventResponse(socket, cipher, response, output)
                     displayControl.responseSent()
                 }

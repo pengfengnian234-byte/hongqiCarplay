@@ -1126,14 +1126,16 @@ public final class Hs5VehicleLifecycleGuard {
             com.carup.car.ultra.AmbientRhythmController.get().scheduleRestore();
         } catch (Throwable ignored) {
         }
-        if (!"hq-tx209-0".equals(reason)) {
-            try {
-                if (Hs5DevicePolicy.isHs5ExclusiveApDevice(appCtx)) {
-                    GuestSoftApLauncher.stopLocalApAsync();
+        try {
+            if (Hs5DevicePolicy.isHs5ExclusiveApDevice(appCtx)) {
+                // 3110 熄火最先触发 hq-tx209-0（1s 防抖快于 ACTION_FAW_POWER 8s 宽限），
+                // 必须无条件停掉本机 dropbear 自建 AP，避免熄火后手机仍粘连死热点或次日唤醒成半残态。
+                GuestSoftApLauncher.stopLocalApAsync();
+                if (!"hq-tx209-0".equals(reason)) {
                     Hs5PowerApController.onPowerOff(appCtx);
                 }
-            } catch (Throwable ignored) {
             }
+        } catch (Throwable ignored) {
         }
     }
 

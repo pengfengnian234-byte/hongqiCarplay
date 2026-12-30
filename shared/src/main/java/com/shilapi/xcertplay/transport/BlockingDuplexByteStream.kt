@@ -14,5 +14,8 @@ interface BlockingDuplexByteStream : Closeable {
 
     fun recv(maxBytes: Int, timeoutMillis: Long): ByteArray?
 
+    /** Best-effort wakeup for a blocked [recv] caller when outbound data is queued on the same pump thread. */
+    fun wakeRecv() = Unit
+
     override fun close()
 }

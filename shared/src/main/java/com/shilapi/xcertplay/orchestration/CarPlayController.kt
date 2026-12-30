@@ -519,8 +519,9 @@ class CarPlayController(
             scheduleAvailabilityPoll(Phase.WIRELESS, ::waitForWirelessIphoneBeforeMfi)
             return
         }
-        val candidates = selectWirelessBluetoothDevicesOrNull(adapter)
-        if (candidates.isNullOrEmpty()) {
+        val bonded = adapter.bondedDevices.orEmpty()
+        val smartPhoneCount = bonded.count { it.bluetoothClass?.deviceClass == BluetoothClass.Device.PHONE_SMART }
+        if (smartPhoneCount == 0) {
             debugLog("wireless Bluetooth not ready; deferring MFi discovery")
             onStatus(CarPlayStatus.WaitingForPairedIphone)
             scheduleAvailabilityPoll(Phase.WIRELESS, ::waitForWirelessIphoneBeforeMfi)
@@ -528,11 +529,11 @@ class CarPlayController(
         }
         if (mfiSession != null) {
             // 参照实现 hz.f0()：MFi 已就绪的重连 / 重启路径同样先等蓝牙可用，再开热点（hz.java:1739-1747）
-            debugLog("wireless Bluetooth candidate count=${candidates.size}; restarting wireless bring-up")
+            debugLog("wireless Bluetooth candidate count=$smartPhoneCount; restarting wireless bring-up")
             startWireless()
             return
         }
-        debugLog("wireless Bluetooth candidate count=${candidates.size}; starting MFi discovery")
+        debugLog("wireless Bluetooth candidate count=$smartPhoneCount; starting MFi discovery")
         startMfi()
     }
 
@@ -1842,6 +1843,8 @@ class CarPlayController(
         val isStartSession = message.contains("tx=0x4301 carplay-start-session")
         val isPostTransportWifi = message.contains("tx=0x5703 post-transport accessory-wifi-configuration")
         if (isStartSession || isPostTransportWifi) {
+            // 下发 0x4301/0x5703 后清理 Bonjour 60s 去重缓存，防止握手前预探的旧端口屏蔽手机新发布的控制端口
+            bonjour?.clearProbeDeduplication()
             if (ApInfoBridge.isLocalApUp()) {
                 DirectedBonjour.triggerImmediateBurst()
             }
@@ -2628,6 +2631,14 @@ class CarPlayController(
             if (isStaleWirelessRun(generation)) {
                 throw IOException("Wireless Bluetooth connection was cancelled")
             }
+            if (!adapter.isEnabled && Hs5DevicePolicy.isBtAutoToggleEnabled(appContext)) {
+                val retried = runCatching {
+                    com.carup.car.wireless.ReconnectBackoffPolicy.ensureBtForReconnect(appContext, false)
+                }.getOrDefault(false)
+                if (retried) {
+                    debugLog("wireless Bluetooth still off -> retried auto-enable")
+                }
+            }
             if (adapter.isEnabled) {
                 val bonded = selectWirelessBluetoothDevicesOrNull(adapter)
                 if (!bonded.isNullOrEmpty()) {
@@ -2677,6 +2688,10 @@ class CarPlayController(
         }
         if (smartPhones.isEmpty()) {
             throw IOException("No bonded PHONE_SMART devices found; pair an iPhone and retry")
+        }
+        // 单台已配对手机无需排序，跳过耗时的 BluetoothProfile(HEADSET/A2DP) 代理超时探测（最多可省 6s）。
+        if (smartPhones.size == 1) {
+            return smartPhones
         }
         val directlyConnectedSmartPhones = smartPhones.filter(::isBluetoothDeviceConnected)
         Log.i(

@@ -867,7 +867,8 @@ public final class TurnAvmEngine {
             return false;
         }
         java.util.Set<Integer> set = focusSet;
-        if (set.contains(16) || set.contains(100002)) {
+        boolean otherParkAssistActive = set.contains(16) && !HqViewFocusHold.isHeld();
+        if (otherParkAssistActive || set.contains(100002)) {
             log(reason + " 跳过：原车或其他入口已打开影像（VIEW_FOCUS_LIST）");
             return false;
         }

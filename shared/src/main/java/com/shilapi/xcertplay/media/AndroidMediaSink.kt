@@ -351,7 +351,11 @@ class AndroidMediaSink(
 
     override fun onAudioRtp(type: Int, format: AudioFormat, rtp: ByteArray, sample: Int) {
         if (type in terminatedAudioStreams) return
-        audioRenderer(type, format).submit(rtp, sample)
+        val renderer = audioRenderer(type, format)
+        // 通话/Siri/导航(100/101) 偶发 HAL 异常重建或中途切格式时 onAudioStarted 不会重发，
+        // start() 本身幂等，确保重建后的渲染器立即启动不再永久静默丢包。
+        renderer.start()
+        renderer.submit(rtp, sample)
     }
 
     override fun onAudioStopped(type: Int) {
@@ -742,17 +746,26 @@ private class VideoDecoder(
                         Thread.sleep(2)
                         continue
                     }
-                    if (heldFrame != null && outputSurface == null) {
-                        // setSurface unparks; the timeout only bounds a missed wake.
+                    if (heldFrame != null && outputSurface == null && lastConfig == null) {
+                        // 仅在首次拿到配置/画面前保留首帧随机访问图；一旦已出图后切后台/倒车/AVM 销毁 Surface，
+                        // 继续消费并丢弃视频帧，绝不阻塞 VideoWorkQueue(8) 反压 TCP 拖断整条 CarPlay 会话。
                         LockSupport.parkNanos(IDLE_WAIT_NS)
                         continue
                     }
                     when (val job = heldFrame ?: nextJob()) {
                         is VideoJob.Config -> configureDecoder(job)
                         is VideoJob.Frame -> {
-                            // Preserve the initial random access picture until a Surface exists.
-                            heldFrame = if (outputSurface == null) job else null
-                            if (outputSurface != null) feed(job)
+                            if (outputSurface == null) {
+                                if (lastConfig == null) {
+                                    heldFrame = job
+                                } else {
+                                    job.accessUnit.close()
+                                    needsKeyFrame = true
+                                }
+                            } else {
+                                heldFrame = null
+                                feed(job)
+                            }
                         }
                         VideoJob.Wake, null -> Unit
                     }

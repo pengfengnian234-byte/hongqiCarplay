@@ -76,10 +76,13 @@ public final class ReconnectBackoffPolicy {
             if (lastBtEnsureMs != 0L && (now - lastBtEnsureMs) < BT_ENSURE_THROTTLE_MS) {
                 return false;
             }
-            lastBtEnsureMs = now;
             Object ret = adapter.getClass().getMethod("enable").invoke(adapter);
+            boolean accepted = Boolean.TRUE.equals(ret);
+            if (accepted) {
+                lastBtEnsureMs = now;
+            }
             Log.i(TAG, "reconnect: bluetooth off -> enable requested=" + ret);
-            return true;
+            return accepted;
         } catch (Throwable t) {
             Log.w(TAG, "reconnect: bt enable failed: " + t.getClass().getSimpleName());
             return false;

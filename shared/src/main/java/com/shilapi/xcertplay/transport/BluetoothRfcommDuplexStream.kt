@@ -20,6 +20,7 @@ class BluetoothRfcommDuplexStream(
     private val output = socket.outputStream
     private val pending = ArrayDeque<ByteArray>()
     private var pendingBytes = 0
+    private var wakePending = false
     private var peerEnded = false
     private var closed = false
     private var socketCloseStarted = false
@@ -31,6 +32,13 @@ class BluetoothRfcommDuplexStream(
 
     init {
         reader.start()
+    }
+
+    override fun wakeRecv() {
+        synchronized(lock) {
+            wakePending = true
+            lock.notifyAll()
+        }
     }
 
     override fun send(data: ByteArray) {
@@ -59,6 +67,10 @@ class BluetoothRfcommDuplexStream(
                 takePendingLocked(maxBytes)?.let { return it }
                 failure?.let { throw it }
                 if (peerEnded || closed) return EMPTY
+                if (wakePending) {
+                    wakePending = false
+                    return null
+                }
 
                 val remainingNanos = deadlineNanos - System.nanoTime()
                 if (remainingNanos <= 0) return null

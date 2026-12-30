@@ -197,6 +197,10 @@ class CarPlayBonjour(
         override fun onServiceLost(serviceInfo: NsdServiceInfo) {
             val name = serviceInfo.serviceName ?: return
             val type = serviceInfo.serviceType ?: CARPLAY_CONTROL_SERVICE_TYPE
+            val key = "$type|$name"
+            synchronized(lifecycleLock) {
+                seenServices.remove(key)
+            }
             services.removeIf { pending ->
                 pending.serviceName == name &&
                     (pending.serviceType ?: CARPLAY_CONTROL_SERVICE_TYPE) == type
@@ -310,6 +314,14 @@ class CarPlayBonjour(
             "advertisedHost must be link-local IPv6 or IPv4"
         }
         return address
+    }
+
+    /** 清理 Bonjour 端点去重表（在 0x4301/0x5703 下发后调用，防止握手前提前探到的旧端口占住 60s 导致重连超时）。 */
+    fun clearProbeDeduplication() {
+        synchronized(lifecycleLock) {
+            externalProbeLastMs.clear()
+            seenServices.clear()
+        }
     }
 
     /**
@@ -488,13 +500,15 @@ class CarPlayBonjour(
         if (shouldDropBonjourWork(closed, shouldContinue())) return null
         emit(CarPlayBonjourEvent.Resolved(endpoint))
         var lastError: IOException? = null
-        repeat(MAX_PROBE_ATTEMPTS) { attempt ->
+        var attemptsRun = 0
+        for (attempt in 0 until MAX_PROBE_ATTEMPTS) {
+            attemptsRun = attempt + 1
             if (shouldDropBonjourWork(closed, shouldContinue())) return null
             try {
                 val statusLine = probeOnce(address, endpoint.port)
                 return CarPlayBonjourEvent.Probed(
                     endpoint = endpoint,
-                    attempts = attempt + 1,
+                    attempts = attemptsRun,
                     statusLine = statusLine,
                     error = null,
                 )
@@ -507,12 +521,20 @@ class CarPlayBonjour(
             }
             if (shouldDropBonjourWork(closed, shouldContinue())) return null
             if (attempt + 1 < MAX_PROBE_ATTEMPTS) {
+                // 若已有更新的定向/NSD 端点排队，停止为当前失联端点继续死等重试，避免单工作线程被卡死 9~30s
+                if (directedProbes.isNotEmpty() || services.isNotEmpty()) {
+                    break
+                }
                 Thread.sleep(PROBE_RETRY_DELAY_MILLIS)
             }
         }
+        // 探测全部失败时释放定向去重键，允许下一轮 DirectedBonjour 立即复探而不被锁死 60s
+        synchronized(lifecycleLock) {
+            externalProbeLastMs.remove("${endpoint.host}:${endpoint.port}|${endpoint.serviceName}")
+        }
         return CarPlayBonjourEvent.Probed(
             endpoint = endpoint,
-            attempts = MAX_PROBE_ATTEMPTS,
+            attempts = attemptsRun,
             statusLine = null,
             error = lastError,
         )

@@ -51,6 +51,12 @@ public final class GuestSoftApLauncher {
     private static volatile long lastVerifiedHealthyAt = 0L;
     private static final java.util.concurrent.atomic.AtomicBoolean LAUNCHING =
             new java.util.concurrent.atomic.AtomicBoolean(false);
+    /** 每次启动/验活递增，防止休眠→快速唤醒时排队中的 stopLocalApAsync 反杀刚拉起的新热点。 */
+    private static final java.util.concurrent.atomic.AtomicLong AP_EPOCH =
+            new java.util.concurrent.atomic.AtomicLong(0L);
+    /** 缓存本机最近一次成功登录 dropbear 的口令与 authNone 模式，省去每次先试错 2 次 123456 的 ~0.5~2s 开销。 */
+    private static volatile String lastWorkingSshPassword = null;
+    private static volatile boolean lastWorkingSshAuthNone = false;
     private static final int MAX_CMD_OUT_BYTES = 256 * 1024;
 
     /** 纯判定：限制 QCA6174 wlan.ko 卸载重载频率（至少间隔 10 分钟），防止老内核驱动内存泄漏或网卡假死。 */
@@ -610,6 +616,11 @@ public final class GuestSoftApLauncher {
             r.log("✓ dropbear 端口(22)已在监听");
         }
         List<String> cands = new ArrayList<>();
+        final String cachedPw = lastWorkingSshPassword;
+        final boolean cachedAuthNone = lastWorkingSshAuthNone;
+        if (cachedPw != null) {
+            addUniqueCandidate(cands, cachedPw);
+        }
         if (passwordCandidates != null) {
             for (String p : passwordCandidates) {
                 if (p != null && !p.isEmpty()) addUniqueCandidate(cands, p);
@@ -632,11 +643,20 @@ public final class GuestSoftApLauncher {
         int transportRetries = 0;
         for (int idx = 0; idx < cands.size(); idx++) {
             String pw = cands.get(idx);
-            boolean[] modes = "123456".equals(pw) ? new boolean[]{false, true} : new boolean[]{false};
+            boolean[] modes;
+            if (cachedPw != null && cachedPw.equals(pw)) {
+                modes = "123456".equals(pw)
+                        ? new boolean[]{cachedAuthNone, !cachedAuthNone}
+                        : new boolean[]{cachedAuthNone};
+            } else {
+                modes = "123456".equals(pw) ? new boolean[]{false, true} : new boolean[]{false};
+            }
             for (boolean enableAuthNone : modes) {
                 StringBuilder authTrace = new StringBuilder();
                 try {
                     Object s = tryConnectOnce("root", pw, enableAuthNone, authTrace, serverVerHolder, r);
+                    lastWorkingSshPassword = pw;
+                    lastWorkingSshAuthNone = enableAuthNone;
                     r.log("dropbear 登录成功（密码=*" + pw.length() + "位, authNone=" + enableAuthNone + "）");
                     return s;
                 } catch (Throwable t) {
@@ -852,6 +872,7 @@ public final class GuestSoftApLauncher {
 
     /** 完整拉起序列（2026-11-29 实车验证通过的命令序列）。 */
     public static boolean launch(Object s, android.content.Context ctx, Reporter r) {
+        AP_EPOCH.incrementAndGet();
         // Step -1: 动态获取凭据
         if (ctx != null) {
             resolveCredentials(ctx, r);
@@ -1185,7 +1206,7 @@ public final class GuestSoftApLauncher {
                 + AP_IP.substring(0, AP_IP.lastIndexOf('.')) + ".200";
         return "export PATH=/system/bin:/vendor/bin:/system/xbin:/sbin:$PATH; "
                 + "rm -f /data/local/tmp/dnsmasq.pid; "
-                + "touch /data/local/tmp/dnsmasq.leases; chmod 666 /data/local/tmp/dnsmasq.leases; "
+                + ": > /data/local/tmp/dnsmasq.leases; chmod 666 /data/local/tmp/dnsmasq.leases; "
                 + ": > /data/local/tmp/dnsmasq.log; nohup dnsmasq --no-daemon "
                 + (disableDnsPort ? "--port=0 " : "")
                 + "--user=root --no-resolv --no-poll --no-hosts "
@@ -1377,13 +1398,14 @@ public final class GuestSoftApLauncher {
 
     /** 异步关闭本机自建 AP（关闭「车机热点自启」开关或熄火时清理 hostapd / dnsmasq、mDNS 组播与 192.168.77.1）。 */
     public static void stopLocalApAsync() {
+        final long stopEpoch = AP_EPOCH.get();
         DirectedBonjour.stop();
         lastVerifiedHealthyAt = 0L;
         if (!ApInfoBridge.isLocalApUp()) {
             return;
         }
         new Thread(() -> {
-            if (!ApInfoBridge.isLocalApUp()) {
+            if (AP_EPOCH.get() != stopEpoch || !ApInfoBridge.isLocalApUp()) {
                 return;
             }
             if (!isLocalPortOpen(22, 200) && !new java.io.File("/system/xbin/dropbear").exists()) {
@@ -1393,11 +1415,13 @@ public final class GuestSoftApLauncher {
                 return;
             }
             Object s = null;
-            boolean needFullRestart = false;
             try {
+                if (AP_EPOCH.get() != stopEpoch) {
+                    return;
+                }
                 final Reporter r = line -> Log.i(TAG, line);
                 s = connect(null, r);
-                if (s != null) {
+                if (s != null && AP_EPOCH.get() == stopEpoch) {
                     cleanupLocalApRoutingOnSession(s, null);
                     exec2(s, "killall dnsmasq 2>/dev/null; killall -9 hostapd 2>/dev/null; "
                             + "ip addr del " + AP_IP + "/24 dev wlan1 2>/dev/null; "
@@ -1724,6 +1748,12 @@ public final class GuestSoftApLauncher {
             return;
         }
         final android.content.Context app = ctx.getApplicationContext();
+        try {
+            if (sA11yEnabledAttempted && android.net.VpnService.prepare(app) == null) {
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
         Thread t = new Thread(() -> {
             try {
                 Thread.sleep(200L);

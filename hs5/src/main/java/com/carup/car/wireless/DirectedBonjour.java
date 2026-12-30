@@ -161,11 +161,21 @@ public final class DirectedBonjour {
             }
             Thread r = responderWorker;
             responderWorker = null;
+            MulticastSocket sock = activeResponderSocket;
+            activeResponderSocket = null;
+            if (sock != null) {
+                try {
+                    sock.close();
+                } catch (Throwable ignored) {
+                }
+            }
             if (r != null) {
                 r.interrupt();
             }
         }
     }
+
+    private static volatile MulticastSocket activeResponderSocket;
 
     private static void loop() {
         long nextSweepAt = 0L;
@@ -221,7 +231,14 @@ public final class DirectedBonjour {
                     }
                 }
 
-                long waitMs = System.currentTimeMillis() < burstUntilMs ? 1_200L : LOOP_INTERVAL_MS;
+                long nowMs = System.currentTimeMillis();
+                long waitMs;
+                if (nowMs < burstUntilMs) {
+                    // 前 5 秒快速 350ms 突发探测，尽快捕捉 DHCP 刚分完 IP 后的 _carplay-ctrl._tcp
+                    waitMs = (burstUntilMs - nowMs) > 7_000L ? 350L : 1_200L;
+                } else {
+                    waitMs = LOOP_INTERVAL_MS;
+                }
                 sleepInterruptibly(waitMs);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -256,13 +273,25 @@ public final class DirectedBonjour {
                     Thread.sleep(2_000L);
                     continue;
                 }
+                activeResponderSocket = socket;
+                long lastIfCheckMs = android.os.SystemClock.elapsedRealtime();
                 byte[] buf = new byte[MDNS_RECV_BUF_BYTES];
                 while (started) {
                     DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                    boolean timedOut = false;
                     try {
                         socket.receive(pkt);
                     } catch (SocketTimeoutException timeout) {
-                        // 休眠唤醒或 AP 重建后 wlan1 的内核 ifindex 会变化；定期检查并重绑组播 Socket
+                        timedOut = true;
+                    }
+                    if (!started) {
+                        return;
+                    }
+                    // 休眠唤醒或 AP 重建后 wlan1 的内核 ifindex 会变化；按时间间隔定期检查，
+                    // 不只依赖 SocketTimeoutException（12s 突发期本机回环组播包会持续打断 2s 超时）。
+                    long nowCheck = android.os.SystemClock.elapsedRealtime();
+                    if (timedOut || (nowCheck - lastIfCheckMs) >= 2_000L) {
+                        lastIfCheckMs = nowCheck;
                         NetworkInterface currentIf = findApNetworkInterface();
                         String curName = currentIf != null ? currentIf.getName() : null;
                         int curIndex = currentIf != null ? currentIf.getIndex() : -1;
@@ -272,10 +301,9 @@ public final class DirectedBonjour {
                                     + " -> " + curName + "#" + curIndex + "); rebinding mDNS responder");
                             break;
                         }
-                        continue;
                     }
-                    if (!started) {
-                        return;
+                    if (timedOut) {
+                        continue;
                     }
                     Hs5SessionState.BonjourAnnouncement info =
                             Hs5SessionState.getBonjourAnnouncement();
@@ -299,6 +327,9 @@ public final class DirectedBonjour {
                 }
             } finally {
                 if (socket != null) {
+                    if (activeResponderSocket == socket) {
+                        activeResponderSocket = null;
+                    }
                     try {
                         socket.close();
                     } catch (Throwable ignored) {
@@ -1088,10 +1119,14 @@ public final class DirectedBonjour {
         } catch (Throwable ignored) {
             return Collections.emptySet();
         }
-        return parseDnsmasqLeases(sb.toString());
+        return parseDnsmasqLeases(sb.toString(), System.currentTimeMillis() / 1000L);
     }
 
     static Set<String> parseDnsmasqLeases(String content) {
+        return parseDnsmasqLeases(content, 0L);
+    }
+
+    static Set<String> parseDnsmasqLeases(String content, long nowEpochSec) {
         if (content == null || content.isEmpty()) {
             return Collections.emptySet();
         }
@@ -1105,6 +1140,15 @@ public final class DirectedBonjour {
             String[] cols = trimmed.split("\\s+");
             // dnsmasq.leases: [0]=expiry [1]=mac [2]=ip [3]=hostname [4]=clientid
             if (cols.length >= 3 && isValidStationIpv4(cols[2])) {
+                if (nowEpochSec > 0L) {
+                    try {
+                        long expiry = Long.parseLong(cols[0]);
+                        if (expiry > 0L && expiry < nowEpochSec) {
+                            continue;
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
                 out.add(cols[2]);
             }
         }

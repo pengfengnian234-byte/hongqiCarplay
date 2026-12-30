@@ -21,9 +21,17 @@ internal class AirPlayIapTunnelStream(
     private val lock = Object()
     private val pending = ArrayDeque<ByteArray>()
     private var pendingBytes = 0
+    private var wakePending = false
     private var closed = false
     private var terminalFailure: Throwable? = null
     private var closeLocation: String? = null
+
+    override fun wakeRecv() {
+        synchronized(lock) {
+            wakePending = true
+            lock.notifyAll()
+        }
+    }
 
     fun listen(): Int = tunnel.listen(
         object : IapTunnel.Listener {
@@ -78,6 +86,10 @@ internal class AirPlayIapTunnelStream(
                 takePendingLocked(maxBytes)?.let { return it }
                 throwTerminalFailureLocked()
                 if (closed) return EMPTY
+                if (wakePending) {
+                    wakePending = false
+                    return null
+                }
                 val remainingNanos = deadlineNanos - System.nanoTime()
                 if (remainingNanos <= 0) return null
                 try {

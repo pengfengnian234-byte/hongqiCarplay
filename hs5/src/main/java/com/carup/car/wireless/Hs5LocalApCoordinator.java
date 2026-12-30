@@ -288,7 +288,7 @@ public final class Hs5LocalApCoordinator {
         if (app == null || !Hs5DevicePolicy.isAutoApEnabled(app)) {
             return;
         }
-        if (ApInfoBridge.isLocalApUp() && GuestSoftApLauncher.isRunningApSsidMatched(app)) {
+        if (ApInfoBridge.isLocalApUp() && GuestSoftApLauncher.verifyExistingApHealthySync(app)) {
             HS5_RETRY_ROUND.set(0);
             return;
         }
@@ -321,7 +321,7 @@ public final class Hs5LocalApCoordinator {
                 Log.i(TAG, "HS5 AP auto-retry skipped: power suspended");
                 return;
             }
-            if (ApInfoBridge.isLocalApUp() && GuestSoftApLauncher.isRunningApSsidMatched(app)) {
+            if (ApInfoBridge.isLocalApUp() && GuestSoftApLauncher.verifyExistingApHealthySync(app)) {
                 HS5_RETRY_ROUND.set(0);
                 notifyReady(app);
                 return;
