@@ -665,6 +665,7 @@ private class VideoDecoder(
     private var lastKeyFrameRequestNs = 0L
     private var silentOutputDropCount = 0
     private var inputNoOutputSinceNs = 0L
+    private var continuousInFlightSinceNs = 0L
     private var consecutiveHwFailures = 0
     @Volatile private var forceSoftwareAvc = false
     private val requestedSurfaceGen = AtomicLong(0L)
@@ -751,6 +752,21 @@ private class VideoDecoder(
                     }
                     // Poll output independently of input arrival, including the final/static frame.
                     pump?.tick()
+                    if (decoder != null && inFlight > 0 && continuousInFlightSinceNs > 0L) {
+                        val noOutputElapsedNs = System.nanoTime() - continuousInFlightSinceNs
+                        if (shouldRecoverContinuousNoOutput(inFlight, noOutputElapsedNs)) {
+                            Log.w(
+                                TAG,
+                                "video decoder continuous silent stall inFlight=$inFlight " +
+                                    "noOutputMs=${noOutputElapsedNs / 1_000_000L}; restarting decoder and requesting keyframe",
+                            )
+                            onDecoderFailure(surfaceValid = outputSurface?.isValid == true)
+                            releaseDecoder()
+                            needsKeyFrame = true
+                            lastKeyFrameRequestNs = 0L
+                            continue
+                        }
+                    }
                     logVideoStats()
                     if (pump?.hasPending == true) {
                         check(System.nanoTime() - pendingSinceNs < INPUT_STALL_NS) {
@@ -786,7 +802,7 @@ private class VideoDecoder(
                     throw error
                 } catch (error: Exception) {
                     if (running) Log.e(TAG, "video decoder failed; restarting at random access", error)
-                    onDecoderFailure()
+                    onDecoderFailure(surfaceValid = outputSurface?.isValid == true)
                     releaseDecoder()
                     needsKeyFrame = true
                     lastKeyFrameRequestNs = 0L
@@ -820,6 +836,7 @@ private class VideoDecoder(
             }
             // A picture the codec dropped never comes out; stop waiting on it, and recover if stalled.
             inFlight = 0
+            continuousInFlightSinceNs = 0L
             silentOutputDropCount++
             val noOutputElapsedNs = if (inputNoOutputSinceNs > 0L) nowNs - inputNoOutputSinceNs else 0L
             if (shouldRecoverSilentVideoStall(silentOutputDropCount, noOutputElapsedNs)) {
@@ -828,7 +845,7 @@ private class VideoDecoder(
                     "video decoder silent output stall drops=$silentOutputDropCount " +
                         "noOutputMs=${noOutputElapsedNs / 1_000_000L}; restarting decoder and requesting keyframe",
                 )
-                onDecoderFailure()
+                onDecoderFailure(surfaceValid = outputSurface?.isValid == true)
                 releaseDecoder()
                 needsKeyFrame = true
                 lastKeyFrameRequestNs = 0L
@@ -908,10 +925,12 @@ private class VideoDecoder(
                 input.put(bytes, 0, size)
                 next.queueInputBuffer(index, 0, size, presentationTimeUs, 0)
                 inputCount++
+                val wasIdle = inFlight == 0
                 inFlight++
                 val nowNs = System.nanoTime()
                 lastQueuedNs = nowNs
                 if (inputNoOutputSinceNs == 0L) inputNoOutputSinceNs = nowNs
+                if (wasIdle) continuousInFlightSinceNs = nowNs
                 return true
             }
         })
@@ -969,7 +988,11 @@ private class VideoDecoder(
         return MediaCodec.createDecoderByType(mime)
     }
 
-    private fun onDecoderFailure() {
+    private fun onDecoderFailure(surfaceValid: Boolean) {
+        if (!surfaceValid) {
+            // 倒车/AVM 瞬间 Surface 刚销毁但 detach 尚未送达属于瞬态竞态，不算硬件解码器损坏。
+            return
+        }
         consecutiveHwFailures++
         if (!forceSoftwareAvc && shouldFallbackToSoftwareAvc(consecutiveHwFailures, lastConfig?.codec == VideoCodec.H264)) {
             forceSoftwareAvc = true
@@ -983,12 +1006,16 @@ private class VideoDecoder(
 
     private fun changeSurface(surface: Surface?, generation: Long) {
         if (outputSurface === surface && outputSurfaceGen == generation) return
+        val wasDetached = outputSurface == null
         outputSurfaceGen = generation
         if (surface == null || !surface.isValid) {
             outputSurface = null
             releaseDecoder()
             Log.i(TAG, "video decoder detached from surface")
             return
+        }
+        if (wasDetached) {
+            consecutiveHwFailures = 0
         }
         outputSurface = surface
         val codec = decoder
@@ -1076,6 +1103,7 @@ private class VideoDecoder(
                     if (render) {
                         silentOutputDropCount = 0
                         inputNoOutputSinceNs = 0L
+                        continuousInFlightSinceNs = if (inFlight > 0) System.nanoTime() else 0L
                         consecutiveHwFailures = 0
                         // feed() assigns the System.nanoTime-based arrival as input PTS. This
                         // measurement assumes MediaCodec preserves that PTS in BufferInfo.
@@ -1136,6 +1164,7 @@ private class VideoDecoder(
         inFlight = 0
         silentOutputDropCount = 0
         inputNoOutputSinceNs = 0L
+        continuousInFlightSinceNs = 0L
         if (codec != null) {
             needsKeyFrame = true
             try {
@@ -1178,6 +1207,12 @@ internal fun shouldRecoverSilentVideoStall(
     dropLimit: Int = 3,
     noOutputLimitNs: Long = 3_000_000_000L,
 ): Boolean = silentDropCount >= dropLimit || (silentDropCount > 0 && noOutputElapsedNs >= noOutputLimitNs)
+
+internal fun shouldRecoverContinuousNoOutput(
+    inFlight: Int,
+    noOutputElapsedNs: Long,
+    noOutputLimitNs: Long = 3_000_000_000L,
+): Boolean = inFlight > 0 && noOutputElapsedNs >= noOutputLimitNs
 
 internal fun shouldFallbackToSoftwareAvc(
     consecutiveFailures: Int,

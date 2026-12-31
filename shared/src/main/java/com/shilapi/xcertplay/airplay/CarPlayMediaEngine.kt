@@ -49,6 +49,7 @@ class CarPlayMediaEngine(
     )
 
     private data class AudioMeta(
+        val owner: AirPlaySession,
         val type: Int,
         val format: AudioFormat,
         val connectionId: Any?,
@@ -199,7 +200,7 @@ class CarPlayMediaEngine(
         )
         val connectionId = stream["streamConnectionID"]
         val latencyMs = (stream["audioLatencyMs"] as? Number)?.toInt() ?: 0
-        val meta = AudioMeta(type, format, connectionId, latencyMs)
+        val meta = AudioMeta(session, type, format, connectionId, latencyMs)
         val microphone = microphoneConfig(session, type, stream, format)
         if (microphone != null) pendingMicrophone[streamKey] = microphone
 
@@ -261,6 +262,10 @@ class CarPlayMediaEngine(
     }
 
     override fun onDataStream(session: AirPlaySession, stream: Map<String, Any?>): Map<String, Any?>? {
+        if (streams.keys.any { it.session !== session && (it.type == STREAM_TYPE_MAIN_SCREEN || it.type == STREAM_TYPE_DATA) }) {
+            runCatching { Log.w(TAG, "rejecting data stream SETUP from non-owner session; active owner present") }
+            return null
+        }
         runCatching { com.carup.car.ultra.lane.VehicleLaneBridge.interceptSetup(session, stream) }
         val redirectPort = runCatching {
             com.carup.car.ultra.lane.VehicleLaneBridge.consumeRedirectPort()
@@ -378,7 +383,7 @@ class CarPlayMediaEngine(
     }
 
     override fun onFeedback(session: AirPlaySession): Map<String, Any?>? {
-        val active = audioMeta.values.toList()
+        val active = audioMeta.values.filter { it.owner === session }
         if (active.isEmpty()) return null
         val streams = active.map { meta ->
             val entry = linkedMapOf<String, Any?>(
@@ -407,21 +412,24 @@ class CarPlayMediaEngine(
     }
 
     override fun onTeardown(session: AirPlaySession, type: Int) {
-        if (type == STREAM_TYPE_DATA) {
+        val hadOwnStream: Boolean = if (type == STREAM_TYPE_DATA) {
             clearPendingIapTunnel(session)
-            streams.keys
-                .filter { it.session === session && it.type == STREAM_TYPE_DATA }
-                .forEach { key -> streams.remove(key)?.let { runCatching { it.close() } } }
+            val ownDataKeys = streams.keys.filter { it.session === session && it.type == STREAM_TYPE_DATA }
+            ownDataKeys.forEach { key -> streams.remove(key)?.let { runCatching { it.close() } } }
+            ownDataKeys.isNotEmpty()
         } else {
-            streams.remove(StreamKey(session, type))?.close()
+            streams.remove(StreamKey(session, type))?.also { runCatching { it.close() } } != null
         }
         stopMicrophone(StreamKey(session, type))
         val ownedByOther = streams.keys.any { it.type == type && it.session !== session }
-        if (ownedByOther) {
-            runCatching { Log.i(TAG, "ignored teardown cleanup for type=$type still owned by active session") }
+        val otherSessionActive = streams.keys.any { it.session !== session }
+        if (ownedByOther || (otherSessionActive && !hadOwnStream)) {
+            runCatching { Log.i(TAG, "ignored teardown cleanup for type=$type from non-owner session") }
             return
         }
-        audioMeta.remove(type)
+        if (audioMeta[type]?.owner === session || !otherSessionActive) {
+            audioMeta.remove(type)
+        }
         audioCaptures.remove(type)?.close()
         sink.onAudioStopped(type)
         if (isScreenStreamType(type)) {

@@ -1,14 +1,14 @@
 {
-  "tag_name": "v2.748",
-  "name": "红旗车联 v2.748",
-  "published_at": "2026-12-31T08:30:25Z",
-  "body": "### 红旗车联 v2.748（2026-12-31）\n\n#### 1. 彻底根治车内双 iPhone 抢连导致的「花屏弹启用 Siri → 黑屏有声失触」\n- **AirPlay 单会话独占互斥**：已有手机投屏时，在 TCP 接入、`/pair-setup`、`/pair-verify`、`SETUP` 与 `RECORD` 全链路直接拦截其他 iPhone 抢连（返回 `403` 并断开），不再顶号、不再抢走触摸焦点。\n- **活跃会话静默 Bonjour / mDNS**：HS5 本地热点建立 CarPlay 会话后立即停止对外探测 `_carplay-ctrl._tcp` 与被动应答 `_airplay._tcp`，并按 `bluetoothId` 过滤非目标设备。\n- **媒体引擎流归属权隔离**：严禁第二台手机混帧写入同一解码器或停掉主会话音频；非归属会话拆流/断开时不再误清主会话的视频解码器、SPS/PPS 配置与关键帧回调。\n\n#### 2. 手动「我的 iPhone」升级为唯一设备锁定 + 18 秒无画面自愈（根治卡「显示画面 63 秒」）\n- **手动指定即为唯一允许设备**：在设置 → 上车即连 → 我的 iPhone 手动选中主力手机后，蓝牙 RFCOMM、保活唤醒、Bonjour 与 AirPlay `SETUP` 全链路严格只放行该 MAC；即使车内另一台 iPhone 通过苹果 Wi-Fi 密码共享自动连上热点也会被直接拒掉。\n- **18 秒无画面超时（`WL-37-NODATA`）**：会话 `SETUP/RECORD` 后超过 18 秒未建 110 主屏流（即使对端持续发送 `/feedback` 心跳）立即收口、降权该设备并提示具体手机名检查 Siri 与锁屏 CarPlay。\n\n#### 3. 主屏视频解码与 Surface 重绑自愈\n- **Surface 换面防黑屏**：引入自增 `surfaceGeneration` 避免复用同 `Surface` 对象跳过换面；Android 9 换面强制干净重建解码器并主动拉取 IDR 关键帧；补齐后台复用会话后的 `activeAirPlaySession` 与 `surfaceCreated` 拉关键帧。\n- **硬解假死自动重启与 H.264 软解兜底**：连续有入帧但 3 秒不出图自动重启解码器并重拉关键帧；硬件 H.264 连续失败 3 次自动降级系统软件解码器（`OMX.google.h264.decoder` / `c2.android.avc.decoder`），静态放歌画面零误触发。\n\n- **安装包**：`HongqiCarLink-v2.748-20261231-release.apk`（42.42 MB）\n- **SHA-256**：`3F323CE0B1C5E95648A67EA7123C31C099CCC2399FC32F6B0FBE8909AFF0E1C6`\n",
+  "tag_name": "v2.749",
+  "name": "红旗车联 v2.749",
+  "published_at": "2026-12-31T08:51:27Z",
+  "body": "### 红旗车联 v2.749（2026-12-31）\n\n#### 二轮对抗复审加固补丁（修复全部 6 组深层边界漏洞）\n- **Ultra 车道与 130 iAP2 数据隧道归属权加固**：被 `403` 拒掉或非归属会话在 `close()` / `TEARDOWN` 时不再误关主会话的 `VehicleLaneBridge`；`SETUP(streams)`、`onDataStream`、`onFeedback`、`onTeardown` 全链路补齐鉴权与会话归属权隔离；TCP 粘包遇 `403` 立即中断循环，不再执行后续请求。\n- **严格唯一设备链路闭环**：手动指定「我的 iPhone」时封闭空 `deviceID` 与空 `bluetoothId` 绕过；旁机被 `403` 拒掉前暂存而不污染首页 `HandshakeTimeline` 进度条，也不再干扰 20 秒握手看门狗，合法主力机通过 `SETUP` 后无损回放完整前半程日志；修复切换主力机恰逢拆栈瞬间丢重连与 `userStopped` 标志残留。\n- **主屏硬解持续推帧静默自愈与防误触**：补齐持续 ≥2fps 推帧但 Intel 硬解静默吞帧不出图的 3 秒自愈检测；拆分独立 `continuousInFlightSinceNs` 计时杜绝「单帧偶发丢失 + 静态放歌后切歌」误杀健康解码器；排除 Surface 销毁竞态导致的误切软解。\n- **并发安全与有线模式防误报**：`AirPlaySession.activeStreams` 改为线程安全集合、`deviceBtMac` 补充 `@Volatile`；有线 USB 18 秒无画面正确上报 `WD-23-NODATA` 且不污染无线冷却表。\n\n- **安装包**：`HongqiCarLink-v2.749-20261231-release.apk`（42.42 MB）\n- **SHA-256**：`F1E2BF4C07BE6B77409E194486125712EA26CB91E893F495F28F20DEA2280C1F`\n",
   "assets": [
     {
-      "name": "HongqiCarLink-v2.748-20261231-release.apk",
-      "size": 44478037,
-      "digest": "sha256:3f323ce0b1c5e95648a67ea7123c31c099ccc2399fc32f6b0fbe8909aff0e1c6",
-      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.748/HongqiCarLink-v2.748-20261231-release.apk"
+      "name": "HongqiCarLink-v2.749-20261231-release.apk",
+      "size": 44483273,
+      "digest": "sha256:f1e2bf4c07be6b77409e194486125712ea26cb91e893f495f28f20dea2280c1f",
+      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.749/HongqiCarLink-v2.749-20261231-release.apk"
     }
   ]
 }

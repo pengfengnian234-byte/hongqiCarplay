@@ -40,7 +40,10 @@ interface AirPlaySessionListener {
         controllerId: String?,
         deviceBtMac: String?,
         deviceName: String?,
+        requireDeviceBtMac: Boolean = false,
     ): Boolean = true
+    fun isSessionOwnerForCleanup(session: AirPlaySession): Boolean = true
+    fun shouldReportSessionDebugLog(session: AirPlaySession): Boolean = true
     fun onSessionActive(session: AirPlaySession) {}
     fun onSessionEnded(session: AirPlaySession) {}
     fun onTransportError(message: String) {}
@@ -84,12 +87,14 @@ class AirPlaySession(
     internal val pairVerify = PairVerify(identity, pairings)
     internal var cipher: ControlCipher? = null
     internal var encBuf = ByteArray(0)
-    internal var deviceBtMac = ""
+    @Volatile internal var deviceBtMac = ""
     @Volatile internal var peerDeviceName: String = ""
     @Volatile internal var noMainScreenTimedOut: Boolean = false
     @Volatile private var sessionSetupCompletedAtNanos: Long = 0L
     @Volatile private var closeAfterCurrentResponse: Boolean = false
-    internal val activeStreams = linkedSetOf<Int>()
+    @Volatile private var peerRejected: Boolean = false
+    private val deferredDebugLogs = ArrayDeque<String>()
+    internal val activeStreams: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
 
     private data class ActiveStreamEntry(
         val type: Int,
@@ -164,6 +169,8 @@ class AirPlaySession(
     val controllerId: String? get() = pairVerify.verifiedControllerId
     val sharedSecret: ByteArray? get() = pairVerify.shared?.copyOf()
     fun isClosed(): Boolean = closed.get()
+    fun isPeerRejected(): Boolean = peerRejected
+    fun hasCompletedAuthorizedSetup(): Boolean = !peerRejected && sessionSetupCompletedAtNanos > 0L
     fun hasMainScreenStream(): Boolean = STREAM_TYPE_MAIN_SCREEN in activeStreams
 
     fun syncedNtp(): BigInteger = ntp.syncedNtp()
@@ -194,7 +201,9 @@ class AirPlaySession(
         outboundTeardownStarted.set(true)
         teardownAckLatch.countDown()
         safeClose(socket)
-        runCatching { com.carup.car.ultra.lane.VehicleLaneBridge.closeActiveClients() }
+        if (!peerRejected && listener.isSessionOwnerForCleanup(this)) {
+            runCatching { com.carup.car.ultra.lane.VehicleLaneBridge.closeActiveClients() }
+        }
         // 参照实现 e7.close()（e7.java:583-640）：先关 RCS 控制器与视频代理，再清媒体流（f0.f()）。
         closeVideoPlayback()
         try {
@@ -588,7 +597,8 @@ class AirPlaySession(
                         )
                     ) {
                         noMainScreenTimedOut = true
-                        closeReason = "WL-37-NODATA: no main screen stream after SETUP (peer=${deviceBtMac.ifEmpty { host }})"
+                        val code = if (isWireless) "WL-37-NODATA" else "WD-23-NODATA"
+                        closeReason = "$code: no main screen stream after SETUP (peer=${deviceBtMac.ifEmpty { host }})"
                         break
                     }
                     val idleMs = (nowNanos - lastActivityNanos) / NANOS_PER_MILLISECOND
@@ -673,6 +683,9 @@ class AirPlaySession(
                             debugLog("airplay control encryption enabled")
                         }
                     }
+                    if (closeAfterCurrentResponse) {
+                        break
+                    }
                 }
                 synchronized(controlWriteLock) {
                     output.flush()
@@ -689,7 +702,8 @@ class AirPlaySession(
                     )
                 ) {
                     noMainScreenTimedOut = true
-                    closeReason = "WL-37-NODATA: no main screen stream after SETUP (peer=${deviceBtMac.ifEmpty { host }})"
+                    val code = if (isWireless) "WL-37-NODATA" else "WD-23-NODATA"
+                    closeReason = "$code: no main screen stream after SETUP (peer=${deviceBtMac.ifEmpty { host }})"
                     break
                 }
                 if (parsed.messages.isNotEmpty()) displayControl.responseSent()
@@ -713,9 +727,11 @@ class AirPlaySession(
                         controllerId,
                         deviceBtMac.ifEmpty { null },
                         peerDeviceName.ifEmpty { null },
+                        requireDeviceBtMac = true,
                     )
                 ) {
                     debugLog("airplay RECORD rejected for unauthorized peer=${deviceBtMac.ifEmpty { host }}")
+                    peerRejected = true
                     closeAfterCurrentResponse = true
                     return RtspMessage.Response(status = 403)
                 }
@@ -733,6 +749,7 @@ class AirPlaySession(
             path.endsWith("/pair-setup") -> {
                 if (!listener.isPeerPairingAllowed(this)) {
                     debugLog("airplay /pair-setup rejected while active session is running peer=$host")
+                    peerRejected = true
                     closeAfterCurrentResponse = true
                     RtspMessage.Response(status = 403)
                 } else {
@@ -750,9 +767,11 @@ class AirPlaySession(
                         verifiedId,
                         deviceBtMac.ifEmpty { null },
                         peerDeviceName.ifEmpty { null },
+                        requireDeviceBtMac = false,
                     )
                 ) {
                     debugLog("airplay /pair-verify rejected for unauthorized controller=$verifiedId peer=$host")
+                    peerRejected = true
                     closeAfterCurrentResponse = true
                     RtspMessage.Response(status = 403)
                 } else {
@@ -825,10 +844,36 @@ class AirPlaySession(
     private fun debugLog(message: String, uiVisible: Boolean = true) {
         runCatching { Log.i(TAG, message) }
         if (!uiVisible) return
+        if (!listener.shouldReportSessionDebugLog(this)) {
+            if (!peerRejected) {
+                synchronized(deferredDebugLogs) {
+                    if (deferredDebugLogs.size >= MAX_DEFERRED_DEBUG_LOGS) {
+                        deferredDebugLogs.removeFirst()
+                    }
+                    deferredDebugLogs.addLast(message)
+                }
+            }
+            return
+        }
+        flushDeferredDebugLogs()
         try {
             listener.onDebugLog(message)
         } catch (error: Exception) {
             runCatching { Log.w(TAG, "debug log callback failed", error) }
+        }
+    }
+
+    private fun flushDeferredDebugLogs() {
+        val pending = synchronized(deferredDebugLogs) {
+            if (deferredDebugLogs.isEmpty()) return
+            deferredDebugLogs.toList().also { deferredDebugLogs.clear() }
+        }
+        for (line in pending) {
+            try {
+                listener.onDebugLog(line)
+            } catch (error: Exception) {
+                runCatching { Log.w(TAG, "deferred debug log callback failed", error) }
+            }
         }
     }
 
@@ -861,6 +906,19 @@ class AirPlaySession(
         debugLog("airplay SETUP keys=${dict.keys.sorted()}")
         val streams = dict["streams"] as? List<*>
         if (streams != null) {
+            if (!listener.authorizePeer(
+                    this,
+                    controllerId,
+                    deviceBtMac.ifEmpty { null },
+                    peerDeviceName.ifEmpty { null },
+                    requireDeviceBtMac = true,
+                )
+            ) {
+                debugLog("airplay SETUP(streams) rejected for unauthorized peer=${deviceBtMac.ifEmpty { host }}")
+                peerRejected = true
+                closeAfterCurrentResponse = true
+                return RtspMessage.Response(status = 403)
+            }
             val responseStreams = handleStreams(streams)
             debugLog("airplay SETUP response streams=$responseStreams")
             val body = BplistCodec.encode(linkedMapOf("streams" to responseStreams))
@@ -877,14 +935,19 @@ class AirPlaySession(
                 controllerId,
                 deviceId.ifEmpty { null },
                 name.ifEmpty { null },
+                requireDeviceBtMac = true,
             )
         ) {
             debugLog("airplay SETUP rejected for unauthorized peer name=$name deviceId=$deviceId host=$host")
+            peerRejected = true
             closeAfterCurrentResponse = true
             return RtspMessage.Response(status = 403)
         }
         if (name.isNotEmpty()) peerDeviceName = name
         if (deviceId.isNotEmpty()) deviceBtMac = deviceId
+        if (listener.shouldReportSessionDebugLog(this)) {
+            flushDeferredDebugLogs()
+        }
         if (name.isNotEmpty() || deviceId.isNotEmpty() || wifiMac.isNotEmpty()) {
             listener.onDeviceInfo(this, AirPlayDeviceInfo(name, deviceId, wifiMac, model))
         }
@@ -1232,7 +1295,7 @@ class AirPlaySession(
                 if (type == STREAM_TYPE_DATA && uuid == null && streamId == null) {
                     vpController?.close()
                 }
-                if (type == STREAM_TYPE_DATA && uuid != null) {
+                if (type == STREAM_TYPE_DATA && uuid != null && !peerRejected && listener.isSessionOwnerForCleanup(this)) {
                     // 参照实现 e7.I()：TEARDOWN 带 lane UUID → 只关对应 lane（不整会话回收）
                     runCatching { com.carup.car.ultra.lane.VehicleLaneBridge.closeLaneByUuid(uuid) }
                 }
@@ -1445,6 +1508,7 @@ class AirPlaySession(
         const val SHARED_EVENT_WRITE_TIMEOUT_MILLIS = 2000L
         const val EVENT_READY_POLL_MILLIS = 25L
         const val NANOS_PER_MILLISECOND = 1_000_000L
+        const val MAX_DEFERRED_DEBUG_LOGS = 24
 
         private val TEARDOWN_TIMER = ScheduledThreadPoolExecutor(1) { runnable ->
             Thread(runnable, "airplay-teardown-timer").apply { isDaemon = true }

@@ -216,6 +216,14 @@ class CarPlayVpnService : VpnService() {
 
     fun hasAnySession(): Boolean = synchronized(sessionsLock) { sessions.isNotEmpty() }
 
+    fun hasAuthorizedSession(strictPreferredLocked: Boolean): Boolean = synchronized(sessionsLock) {
+        sessions.any { session ->
+            !session.isClosed() &&
+                !session.isPeerRejected() &&
+                (!strictPreferredLocked || session.hasCompletedAuthorizedSetup())
+        }
+    }
+
     fun boundPort(): Int = serverSocket?.localPort ?: 0
 
     override fun onDestroy() {

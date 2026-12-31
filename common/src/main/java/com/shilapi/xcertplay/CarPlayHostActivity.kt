@@ -2127,13 +2127,20 @@ class CarPlayHostActivity : ComponentActivity() {
             closeSettingsMenu()
         }
         userCancelledConnect = false
+        Hs5SessionState.setUserStopped(false)
         reconnectExhausted = false
         userLeftReconnectToHome = false
         reconnectAttempts = 0
         reconnectAttemptCount = 0
         userInitiatedConnect = true
         if (ensureConnectPermissionsReady(fromUserClick = true)) {
-            if (controller == null) maybeStartCarPlay() else restartCarPlay("Switched preferred phone")
+            if (handshakeResetInProgress) {
+                startAfterHandshakeReset = true
+            } else if (controller == null) {
+                maybeStartCarPlay()
+            } else {
+                restartCarPlay("Switched preferred phone")
+            }
         }
     }
 
@@ -5281,7 +5288,11 @@ class CarPlayHostActivity : ComponentActivity() {
 
     /** Full-stack fallback when an AirPlay-only reconnect is unavailable. */
     private fun restartCarPlay(reason: String) {
-        if (shuttingDown.get() || menuOpen || handshakeResetInProgress) return
+        if (shuttingDown.get() || menuOpen) return
+        if (handshakeResetInProgress) {
+            startAfterHandshakeReset = true
+            return
+        }
         val size = activeDisplaySize ?: return
         appendLog(reason)
         activeScreenStreamTypes.clear()
