@@ -33,6 +33,14 @@ data class AirPlayDeviceInfo(
 
 /** Session lifecycle and command callbacks for the driver/UI layer. */
 interface AirPlaySessionListener {
+    fun shouldAcceptTcpPeer(remoteAddress: InetAddress?): Boolean = true
+    fun isPeerPairingAllowed(session: AirPlaySession): Boolean = true
+    fun authorizePeer(
+        session: AirPlaySession,
+        controllerId: String?,
+        deviceBtMac: String?,
+        deviceName: String?,
+    ): Boolean = true
     fun onSessionActive(session: AirPlaySession) {}
     fun onSessionEnded(session: AirPlaySession) {}
     fun onTransportError(message: String) {}
@@ -77,6 +85,10 @@ class AirPlaySession(
     internal var cipher: ControlCipher? = null
     internal var encBuf = ByteArray(0)
     internal var deviceBtMac = ""
+    @Volatile internal var peerDeviceName: String = ""
+    @Volatile internal var noMainScreenTimedOut: Boolean = false
+    @Volatile private var sessionSetupCompletedAtNanos: Long = 0L
+    @Volatile private var closeAfterCurrentResponse: Boolean = false
     internal val activeStreams = linkedSetOf<Int>()
 
     private data class ActiveStreamEntry(
@@ -151,6 +163,8 @@ class AirPlaySession(
     fun peerInetAddress(): InetAddress? = remoteAddress
     val controllerId: String? get() = pairVerify.verifiedControllerId
     val sharedSecret: ByteArray? get() = pairVerify.shared?.copyOf()
+    fun isClosed(): Boolean = closed.get()
+    fun hasMainScreenStream(): Boolean = STREAM_TYPE_MAIN_SCREEN in activeStreams
 
     fun syncedNtp(): BigInteger = ntp.syncedNtp()
 
@@ -565,7 +579,19 @@ class AirPlaySession(
                 val count = try {
                     input.read(buffer)
                 } catch (_: SocketTimeoutException) {
-                    val idleMs = (System.nanoTime() - lastActivityNanos) / NANOS_PER_MILLISECOND
+                    val nowNanos = System.nanoTime()
+                    if (shouldAbortForNoMainScreen(
+                            setupCompletedAtNanos = sessionSetupCompletedAtNanos,
+                            nowNanos = nowNanos,
+                            hasMainScreenStream = STREAM_TYPE_MAIN_SCREEN in activeStreams,
+                            limitMillis = noMainScreenTimeoutMillis,
+                        )
+                    ) {
+                        noMainScreenTimedOut = true
+                        closeReason = "WL-37-NODATA: no main screen stream after SETUP (peer=${deviceBtMac.ifEmpty { host }})"
+                        break
+                    }
+                    val idleMs = (nowNanos - lastActivityNanos) / NANOS_PER_MILLISECOND
                     val idleLimitMs = resolveControlIdleTimeoutMillis(
                         feedbackObserved = feedbackHeartbeatObserved,
                         hasActiveStreams = activeStreams.isNotEmpty(),
@@ -641,7 +667,7 @@ class AirPlaySession(
                     trace { "airplay control tx wireHex=${wire.toHex()}" }
                     synchronized(controlWriteLock) {
                         output.write(cipher?.encrypt(wire) ?: wire)
-                        if (cipher == null && pairVerify.controlKeys != null) {
+                        if (!closeAfterCurrentResponse && cipher == null && pairVerify.controlKeys != null) {
                             val keys = pairVerify.controlKeys!!
                             cipher = ControlCipher(keys.readKey, keys.writeKey)
                             debugLog("airplay control encryption enabled")
@@ -650,6 +676,21 @@ class AirPlaySession(
                 }
                 synchronized(controlWriteLock) {
                     output.flush()
+                }
+                if (closeAfterCurrentResponse) {
+                    closeReason = "peer rejected by session guard"
+                    break
+                }
+                if (shouldAbortForNoMainScreen(
+                        setupCompletedAtNanos = sessionSetupCompletedAtNanos,
+                        nowNanos = System.nanoTime(),
+                        hasMainScreenStream = STREAM_TYPE_MAIN_SCREEN in activeStreams,
+                        limitMillis = noMainScreenTimeoutMillis,
+                    )
+                ) {
+                    noMainScreenTimedOut = true
+                    closeReason = "WL-37-NODATA: no main screen stream after SETUP (peer=${deviceBtMac.ifEmpty { host }})"
+                    break
                 }
                 if (parsed.messages.isNotEmpty()) displayControl.responseSent()
                 notifySetupResponseSent()
@@ -667,6 +708,20 @@ class AirPlaySession(
         when (request.method) {
             "SETUP" -> return handleSetup(request)
             "RECORD" -> {
+                if (!listener.authorizePeer(
+                        this,
+                        controllerId,
+                        deviceBtMac.ifEmpty { null },
+                        peerDeviceName.ifEmpty { null },
+                    )
+                ) {
+                    debugLog("airplay RECORD rejected for unauthorized peer=${deviceBtMac.ifEmpty { host }}")
+                    closeAfterCurrentResponse = true
+                    return RtspMessage.Response(status = 403)
+                }
+                if (sessionSetupCompletedAtNanos == 0L) {
+                    sessionSetupCompletedAtNanos = System.nanoTime()
+                }
                 listener.onSessionActive(this)
                 return RtspMessage.Response(status = 200)
             }
@@ -675,14 +730,38 @@ class AirPlaySession(
 
         val path = request.path.lowercase()
         return when {
-            path.endsWith("/pair-setup") -> RtspMessage.Response(
-                headers = mapOf("Content-Type" to PAIRING_CONTENT_TYPE),
-                body = pairSetup.handle(request.body),
-            )
-            path.endsWith("/pair-verify") -> RtspMessage.Response(
-                headers = mapOf("Content-Type" to PAIRING_CONTENT_TYPE),
-                body = pairVerify.handle(request.body),
-            )
+            path.endsWith("/pair-setup") -> {
+                if (!listener.isPeerPairingAllowed(this)) {
+                    debugLog("airplay /pair-setup rejected while active session is running peer=$host")
+                    closeAfterCurrentResponse = true
+                    RtspMessage.Response(status = 403)
+                } else {
+                    RtspMessage.Response(
+                        headers = mapOf("Content-Type" to PAIRING_CONTENT_TYPE),
+                        body = pairSetup.handle(request.body),
+                    )
+                }
+            }
+            path.endsWith("/pair-verify") -> {
+                val body = pairVerify.handle(request.body)
+                val verifiedId = pairVerify.verifiedControllerId
+                if (verifiedId != null && !listener.authorizePeer(
+                        this,
+                        verifiedId,
+                        deviceBtMac.ifEmpty { null },
+                        peerDeviceName.ifEmpty { null },
+                    )
+                ) {
+                    debugLog("airplay /pair-verify rejected for unauthorized controller=$verifiedId peer=$host")
+                    closeAfterCurrentResponse = true
+                    RtspMessage.Response(status = 403)
+                } else {
+                    RtspMessage.Response(
+                        headers = mapOf("Content-Type" to PAIRING_CONTENT_TYPE),
+                        body = body,
+                    )
+                }
+            }
             path.endsWith("/auth-setup") -> {
                 val body = mfi?.let { MfiSapAuthSetup.handle(request.body, it) }
                 if (body == null) RtspMessage.Response(status = 400)
@@ -793,6 +872,18 @@ class AirPlaySession(
         val deviceId = string(dict["deviceID"])
         val wifiMac = string(dict["macAddress"]).lowercase()
         val model = string(dict["model"])
+        if (!listener.authorizePeer(
+                this,
+                controllerId,
+                deviceId.ifEmpty { null },
+                name.ifEmpty { null },
+            )
+        ) {
+            debugLog("airplay SETUP rejected for unauthorized peer name=$name deviceId=$deviceId host=$host")
+            closeAfterCurrentResponse = true
+            return RtspMessage.Response(status = 403)
+        }
+        if (name.isNotEmpty()) peerDeviceName = name
         if (deviceId.isNotEmpty()) deviceBtMac = deviceId
         if (name.isNotEmpty() || deviceId.isNotEmpty() || wifiMac.isNotEmpty()) {
             listener.onDeviceInfo(this, AirPlayDeviceInfo(name, deviceId, wifiMac, model))
@@ -821,6 +912,9 @@ class AirPlaySession(
         }
         displayControl.syncNegotiatedFeatures(enabledList)
         response["enabledFeatures"] = enabledList
+        if (sessionSetupCompletedAtNanos == 0L) {
+            sessionSetupCompletedAtNanos = System.nanoTime()
+        }
         return RtspMessage.Response(
             headers = mapOf("Content-Type" to PLIST_CONTENT_TYPE),
             body = BplistCodec.encode(response),
@@ -1369,6 +1463,9 @@ internal var controlIdleTimeoutMillis: Long = 60_000L
 @Volatile
 internal var activeFeedbackIdleTimeoutMillis: Long = 10_000L
 
+@Volatile
+internal var noMainScreenTimeoutMillis: Long = 18_000L
+
 /**
  * 握手阶段保持 60s 宽裕超时；进入活跃投屏并收到周期性 `/feedback` 心跳后，
  * 若连续约 10s 无任何控制通道活动（如对端直接关闭 Wi-Fi 造成 TCP 半开），提前收口释放会话。
@@ -1380,6 +1477,20 @@ internal fun resolveControlIdleTimeoutMillis(
     activeFeedbackIdleTimeoutMillis
 } else {
     controlIdleTimeoutMillis
+}
+
+/**
+ * 会话 SETUP / RECORD 成功后，若超过 [limitMillis]（默认 18s）仍未建立主屏视频流（type=110），
+ * 即使对端仍在发 `/feedback` 心跳（典型如未开 Siri 的 iPhone 抢连）也必须超时收口，避免界面卡死在「显示画面」60s+。
+ */
+internal fun shouldAbortForNoMainScreen(
+    setupCompletedAtNanos: Long,
+    nowNanos: Long,
+    hasMainScreenStream: Boolean,
+    limitMillis: Long = noMainScreenTimeoutMillis,
+): Boolean {
+    if (setupCompletedAtNanos <= 0L || hasMainScreenStream || limitMillis <= 0L) return false
+    return (nowNanos - setupCompletedAtNanos) >= limitMillis * 1_000_000L
 }
 
 /** 特性协商入口（Ultra 路径）；单测可替换，用于验证协商异常时 SETUP 回 400（参照实现 e7.java:1288-1294）。 */

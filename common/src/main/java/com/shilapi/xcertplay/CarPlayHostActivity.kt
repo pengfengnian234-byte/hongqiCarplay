@@ -1004,7 +1004,7 @@ class CarPlayHostActivity : ComponentActivity() {
             appendLog("Video surface created refreshRate=${refreshHz ?: "unknown"}Hz")
             attachSurface(surface)
             val activeSink = sink
-            if (activeAirPlaySession != null && activeSink != null) {
+            if (activeSink != null) {
                 executeAirPlayCommand {
                     activeSink.requestKeyFrame(SCREEN_TYPE_MAIN)
                 }
@@ -4634,6 +4634,7 @@ class CarPlayHostActivity : ComponentActivity() {
             return false
         }
         controller = snapshot.controller
+        activeAirPlaySession = snapshot.controller.currentActiveSession()
         sink = snapshot.sink
         viewAreas = snapshot.viewAreas
         handshakeTimeline = snapshot.handshakeTimeline

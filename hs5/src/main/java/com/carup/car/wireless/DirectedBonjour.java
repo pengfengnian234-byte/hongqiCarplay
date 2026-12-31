@@ -305,6 +305,9 @@ public final class DirectedBonjour {
                     if (timedOut) {
                         continue;
                     }
+                    if (Hs5SessionState.isSessionActive()) {
+                        continue;
+                    }
                     Hs5SessionState.BonjourAnnouncement info =
                             Hs5SessionState.getBonjourAnnouncement();
                     if (info == null) {

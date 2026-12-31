@@ -36,6 +36,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.LockSupport
 
 /**
@@ -662,9 +663,15 @@ private class VideoDecoder(
     private var maxOutputAgeUs = 0L
     private var needsKeyFrame = midStream
     private var lastKeyFrameRequestNs = 0L
+    private var silentOutputDropCount = 0
+    private var inputNoOutputSinceNs = 0L
+    private var consecutiveHwFailures = 0
+    @Volatile private var forceSoftwareAvc = false
+    private val requestedSurfaceGen = AtomicLong(0L)
     @Volatile private var requestedSurface: Surface? = surface
     @Volatile private var detached: CountDownLatch? = null
     private var outputSurface: Surface? = surface
+    private var outputSurfaceGen = 0L
     private var heldFrame: VideoJob.Frame? = null
     private var lastConfig: VideoJob.Config? = null
     private val drainInfo = MediaCodec.BufferInfo()
@@ -692,12 +699,14 @@ private class VideoDecoder(
     fun setSurface(surface: Surface?): Boolean {
         if (surface != null || Thread.currentThread() === thread || !thread.isAlive) {
             requestedSurface = surface
+            requestedSurfaceGen.incrementAndGet()
             wake()
             return true
         }
         val latch = CountDownLatch(1)
         detached = latch
         requestedSurface = null
+        requestedSurfaceGen.incrementAndGet()
         wake()
         if (!latch.await(SURFACE_DETACH_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
             Log.w(TAG, "video decoder did not detach from surface within ${SURFACE_DETACH_TIMEOUT_MS}ms")
@@ -728,7 +737,11 @@ private class VideoDecoder(
         try {
             while (running) {
                 try {
-                    if (outputSurface !== requestedSurface) changeSurface(requestedSurface)
+                    val targetGen = requestedSurfaceGen.get()
+                    val targetSurface = requestedSurface
+                    if (outputSurface !== targetSurface || outputSurfaceGen != targetGen) {
+                        changeSurface(targetSurface, targetGen)
+                    }
                     if (outputSurface == null) detached?.countDown()
                     if (needsKeyFrame && outputSurface != null &&
                         System.nanoTime() - lastKeyFrameRequestNs >= KEY_FRAME_REQUEST_INTERVAL_NS
@@ -773,8 +786,13 @@ private class VideoDecoder(
                     throw error
                 } catch (error: Exception) {
                     if (running) Log.e(TAG, "video decoder failed; restarting at random access", error)
+                    onDecoderFailure()
                     releaseDecoder()
                     needsKeyFrame = true
+                    lastKeyFrameRequestNs = 0L
+                    if (running && consecutiveHwFailures > 1) {
+                        Thread.sleep(50)
+                    }
                 }
             }
         } catch (_: InterruptedException) {
@@ -795,12 +813,27 @@ private class VideoDecoder(
         queue.poll(0)?.let { return it }
         val codec = decoder
         if (codec != null && inFlight > 0) {
-            if (System.nanoTime() - lastQueuedNs < OUTPUT_WAIT_LIMIT_NS) {
+            val nowNs = System.nanoTime()
+            if (nowNs - lastQueuedNs < OUTPUT_WAIT_LIMIT_NS) {
                 drainOutput(codec, OUTPUT_WAIT_US)
                 return null
             }
-            // A picture the codec dropped never comes out; stop waiting on it.
+            // A picture the codec dropped never comes out; stop waiting on it, and recover if stalled.
             inFlight = 0
+            silentOutputDropCount++
+            val noOutputElapsedNs = if (inputNoOutputSinceNs > 0L) nowNs - inputNoOutputSinceNs else 0L
+            if (shouldRecoverSilentVideoStall(silentOutputDropCount, noOutputElapsedNs)) {
+                Log.w(
+                    TAG,
+                    "video decoder silent output stall drops=$silentOutputDropCount " +
+                        "noOutputMs=${noOutputElapsedNs / 1_000_000L}; restarting decoder and requesting keyframe",
+                )
+                onDecoderFailure()
+                releaseDecoder()
+                needsKeyFrame = true
+                lastKeyFrameRequestNs = 0L
+                return null
+            }
         }
         return queue.poll(IDLE_WAIT_MS)
     }
@@ -876,7 +909,9 @@ private class VideoDecoder(
                 next.queueInputBuffer(index, 0, size, presentationTimeUs, 0)
                 inputCount++
                 inFlight++
-                lastQueuedNs = System.nanoTime()
+                val nowNs = System.nanoTime()
+                lastQueuedNs = nowNs
+                if (inputNoOutputSinceNs == 0L) inputNoOutputSinceNs = nowNs
                 return true
             }
         })
@@ -903,6 +938,19 @@ private class VideoDecoder(
     }
 
     private fun createDecoder(mime: String): MediaCodec {
+        if (mime == MediaFormat.MIMETYPE_VIDEO_AVC && forceSoftwareAvc) {
+            val software = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull {
+                !it.isEncoder && mime in it.supportedTypes && isSoftwareCodecName(it.name)
+            }
+            if (software != null) {
+                try {
+                    Log.w(TAG, "using software AVC fallback decoder name=${software.name}")
+                    return MediaCodec.createByCodecName(software.name)
+                } catch (error: Exception) {
+                    Log.w(TAG, "software AVC fallback decoder unavailable name=${software.name}", error)
+                }
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             mime == MediaFormat.MIMETYPE_VIDEO_HEVC &&
             preferSoftwareHevcDecoder
@@ -921,8 +969,21 @@ private class VideoDecoder(
         return MediaCodec.createDecoderByType(mime)
     }
 
-    private fun changeSurface(surface: Surface?) {
-        if (outputSurface === surface) return
+    private fun onDecoderFailure() {
+        consecutiveHwFailures++
+        if (!forceSoftwareAvc && shouldFallbackToSoftwareAvc(consecutiveHwFailures, lastConfig?.codec == VideoCodec.H264)) {
+            forceSoftwareAvc = true
+            Log.w(
+                TAG,
+                "video hardware H.264 decoder failed $consecutiveHwFailures consecutive times; " +
+                    "enabling software AVC fallback",
+            )
+        }
+    }
+
+    private fun changeSurface(surface: Surface?, generation: Long) {
+        if (outputSurface === surface && outputSurfaceGen == generation) return
+        outputSurfaceGen = generation
         if (surface == null || !surface.isValid) {
             outputSurface = null
             releaseDecoder()
@@ -931,18 +992,20 @@ private class VideoDecoder(
         }
         outputSurface = surface
         val codec = decoder
-        if (codec != null) {
+        if (codec != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 codec.setOutputSurface(surface)
-                Log.i(TAG, "video decoder output surface updated")
-                // 参照实现 kf.a（kf，字节码 214-231）：换面成功即返回，不置随机接入标志、不请求关键帧；
-                // 新 Surface 要等解码器输出下一张画面才有内容（静态画面可能一直不发）。
+                needsKeyFrame = true
+                lastKeyFrameRequestNs = 0L
+                Log.i(TAG, "video decoder output surface updated; requesting keyframe")
                 return
             } catch (error: Exception) {
                 Log.w(TAG, "video decoder output surface update failed; reconfiguring", error)
             }
         }
         releaseDecoder()
+        needsKeyFrame = true
+        lastKeyFrameRequestNs = 0L
         lastConfig?.let(::configureDecoder)
     }
 
@@ -1011,6 +1074,9 @@ private class VideoDecoder(
                     maxOutputAgeUs = maxOf(maxOutputAgeUs, System.nanoTime() / 1000 - info.presentationTimeUs)
                     codec.releaseOutputBuffer(index, render)
                     if (render) {
+                        silentOutputDropCount = 0
+                        inputNoOutputSinceNs = 0L
+                        consecutiveHwFailures = 0
                         // feed() assigns the System.nanoTime-based arrival as input PTS. This
                         // measurement assumes MediaCodec preserves that PTS in BufferInfo.
                         mediaMetricsMonitor?.recordVideoFrameRendered(
@@ -1068,6 +1134,8 @@ private class VideoDecoder(
         pump = null
         syncGate = null
         inFlight = 0
+        silentOutputDropCount = 0
+        inputNoOutputSinceNs = 0L
         if (codec != null) {
             needsKeyFrame = true
             try {
@@ -1098,7 +1166,28 @@ private class VideoDecoder(
         const val IDLE_WAIT_MS = 100L
         const val IDLE_WAIT_NS = IDLE_WAIT_MS * 1_000_000L
         val START_CODE = byteArrayOf(0x00, 0x00, 0x00, 0x01)
+        const val SILENT_OUTPUT_DROP_LIMIT = 3
+        const val SILENT_NO_OUTPUT_LIMIT_NS = 3_000_000_000L
+        const val HW_FAILURE_SW_FALLBACK_THRESHOLD = 3
     }
+}
+
+internal fun shouldRecoverSilentVideoStall(
+    silentDropCount: Int,
+    noOutputElapsedNs: Long,
+    dropLimit: Int = 3,
+    noOutputLimitNs: Long = 3_000_000_000L,
+): Boolean = silentDropCount >= dropLimit || (silentDropCount > 0 && noOutputElapsedNs >= noOutputLimitNs)
+
+internal fun shouldFallbackToSoftwareAvc(
+    consecutiveFailures: Int,
+    isH264: Boolean,
+    threshold: Int = 3,
+): Boolean = isH264 && consecutiveFailures >= threshold
+
+internal fun isSoftwareCodecName(codecName: String): Boolean {
+    val lower = codecName.trim().lowercase(Locale.ROOT)
+    return lower.startsWith("omx.google.") || lower.startsWith("c2.android.")
 }
 
 private fun MediaFormat.intOrNull(key: String): Int? =

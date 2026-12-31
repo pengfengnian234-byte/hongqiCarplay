@@ -342,9 +342,9 @@ object CarUpConnectionErrorMapper {
             "可在 iPhone 上关闭再打开一次蜂窝数据与 Wi-Fi，然后点重连。", 36, TransportKind.WIRELESS,
         ),
         ErrorSpec(
-            "WL-37-NODATA", "无线会话已建，但 30 秒没收到画面数据",
-            "AirPlay 控制通道通了，但 iPhone 没有推流视频帧。",
-            "在手机「设置 › 通用 › CarPlay」重新切换一次本车，或点下方重连。", 37, TransportKind.WIRELESS,
+            "WL-37-NODATA", "无线会话已建，但未收到 CarPlay 画面",
+            "AirPlay 控制通道已接通，但对端 iPhone 超过 18 秒未推送画面（常见于该 iPhone 未开启 Siri、锁屏未授权，或被车内另一台 iPhone 抢连）。",
+            "请确认手机「设置 › Siri」已开启，并在「设置 › 通用 › CarPlay 车载」允许本车；多台 iPhone 同车时建议在连接设置中指定首选设备。", 37, TransportKind.WIRELESS,
         ),
         ErrorSpec(
             "WL-37-DECODE", "收到无线画面，但解码器没有出帧",

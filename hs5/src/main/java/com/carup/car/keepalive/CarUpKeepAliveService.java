@@ -587,7 +587,10 @@ public final class CarUpKeepAliveService extends Service {
                         // 参照实现 v10.java:41-44「bt profile <action> state=<n>」
                         appendKeepAliveLog("bt profile " + action + " state=" + cst);
                         if (cst == BluetoothProfile.STATE_CONNECTED) {
-                            triggerAutoLaunchIfEligible("bt-profile-connected");
+                            BluetoothDevice dev = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                            if (dev == null || isPhoneDevice(dev)) {
+                                triggerAutoLaunchIfEligible("bt-profile-connected");
+                            }
                         }
                     }
                 }
@@ -992,22 +995,36 @@ public final class CarUpKeepAliveService extends Service {
             if (adapter == null || !adapter.isEnabled()) {
                 return false;
             }
-            if (a2dpProxy != null && !a2dpProxy.getConnectedDevices().isEmpty()) {
-                return true;
+            String preferred = Hs5DevicePolicy.readPreferredBtMac(this);
+            boolean hasPreferred = preferred != null && !preferred.isEmpty();
+            if (a2dpProxy != null) {
+                for (BluetoothDevice dev : a2dpProxy.getConnectedDevices()) {
+                    if (dev != null && (!hasPreferred || preferred.equalsIgnoreCase(dev.getAddress()))) {
+                        return true;
+                    }
+                }
             }
-            if (headsetProxy != null && !headsetProxy.getConnectedDevices().isEmpty()) {
-                return true;
+            if (headsetProxy != null) {
+                for (BluetoothDevice dev : headsetProxy.getConnectedDevices()) {
+                    if (dev != null && (!hasPreferred || preferred.equalsIgnoreCase(dev.getAddress()))) {
+                        return true;
+                    }
+                }
             }
-            if (adapter.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
-                    || adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED) {
+            if (!hasPreferred && (adapter.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
+                    || adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED)) {
                 return true;
             }
             if (bm != null) {
                 for (int profile : new int[]{BluetoothProfile.GATT, BluetoothProfile.GATT_SERVER}) {
                     try {
                         List<BluetoothDevice> list = bm.getConnectedDevices(profile);
-                        if (list != null && !list.isEmpty()) {
-                            return true;
+                        if (list != null) {
+                            for (BluetoothDevice dev : list) {
+                                if (dev != null && (!hasPreferred || preferred.equalsIgnoreCase(dev.getAddress()))) {
+                                    return true;
+                                }
+                            }
                         }
                     } catch (Throwable ignored) {
                     }
@@ -1015,8 +1032,17 @@ public final class CarUpKeepAliveService extends Service {
             }
             try {
                 Object raw = adapter.getClass().getMethod("getConnectedDevices").invoke(adapter);
-                if (raw instanceof Set && !((Set<?>) raw).isEmpty()) {
-                    return true;
+                if (raw instanceof Set) {
+                    for (Object item : (Set<?>) raw) {
+                        if (item instanceof BluetoothDevice) {
+                            BluetoothDevice dev = (BluetoothDevice) item;
+                            if (!hasPreferred || preferred.equalsIgnoreCase(dev.getAddress())) {
+                                return true;
+                            }
+                        } else if (!hasPreferred) {
+                            return true;
+                        }
+                    }
                 }
             } catch (Throwable ignored) {
             }
@@ -1024,6 +1050,7 @@ public final class CarUpKeepAliveService extends Service {
             if (bonded != null) {
                 for (BluetoothDevice dev : bonded) {
                     if (dev == null) continue;
+                    if (hasPreferred && !preferred.equalsIgnoreCase(dev.getAddress())) continue;
                     try {
                         Object conn = dev.getClass().getMethod("isConnected").invoke(dev);
                         if (Boolean.TRUE.equals(conn)) return true;

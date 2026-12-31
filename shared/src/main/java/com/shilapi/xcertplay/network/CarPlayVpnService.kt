@@ -286,6 +286,13 @@ class CarPlayVpnService : VpnService() {
                         if (current == null) {
                             socket.close()
                             null
+                        } else if (!current.listener.shouldAcceptTcpPeer(socket.inetAddress)) {
+                            Log.w(
+                                TAG,
+                                "airplay connection rejected by active session guard from ${socket.remoteSocketAddress}",
+                            )
+                            runCatching { socket.close() }
+                            null
                         } else {
                             AirPlaySession(
                                 socket = socket,

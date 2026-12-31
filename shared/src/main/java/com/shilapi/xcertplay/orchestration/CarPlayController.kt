@@ -248,6 +248,7 @@ class CarPlayController(
     @Volatile private var bluetoothStream: BluetoothRfcommDuplexStream? = null
     @Volatile private var wirelessRfcommPeerMac: String? = null
     @Volatile private var wirelessAirPlayPeerSeenMac: String? = null
+    @Volatile private var strictWirelessPreferredMac: String? = null
     @Volatile private var wirelessTunnelChannel: Iap2Session? = null
     @Volatile private var activeMediaRemoteSession: Iap2Session? = null
     private val fileTransferReceivers = IdentityHashMap<Iap2Session, Iap2FileTransferReceiver>()
@@ -286,6 +287,54 @@ class CarPlayController(
     }
 
     private val sessionListener = object : AirPlaySessionListener {
+        override fun shouldAcceptTcpPeer(remoteAddress: java.net.InetAddress?): Boolean {
+            val current = activeSession
+            val hasLiveMain = current != null && !current.isClosed() && current.hasMainScreenStream()
+            return isAirPlayTcpPeerAccepted(
+                hasOtherActiveLiveSession = hasLiveMain,
+                activeRemoteIp = current?.peerInetAddress()?.hostAddress,
+                candidateRemoteIp = remoteAddress?.hostAddress,
+            )
+        }
+
+        override fun isPeerPairingAllowed(session: AirPlaySession): Boolean {
+            val current = activeSession
+            return current == null || current === session || current.isClosed()
+        }
+
+        override fun authorizePeer(
+            session: AirPlaySession,
+            controllerId: String?,
+            deviceBtMac: String?,
+            deviceName: String?,
+        ): Boolean {
+            val current = activeSession
+            val hasOtherActive = current != null && current !== session && !current.isClosed()
+            val strictPreferred = if (config.transport == CarPlayTransport.WIRELESS) {
+                strictWirelessPreferredMac
+            } else {
+                null
+            }
+            val allowed = isAirPlayPeerAuthorized(
+                hasOtherActiveSession = hasOtherActive,
+                activeControllerId = current?.controllerId,
+                activeDeviceBtMac = current?.deviceBtMac?.takeIf { it.isNotBlank() },
+                activeRemoteIp = current?.peerInetAddress()?.hostAddress,
+                candidateControllerId = controllerId,
+                candidateDeviceBtMac = deviceBtMac,
+                candidateRemoteIp = session.peerInetAddress()?.hostAddress,
+                strictPreferredBtMac = strictPreferred,
+            )
+            if (!allowed) {
+                debugLog(
+                    "AirPlay peer rejected name=${deviceName ?: "unknown"} " +
+                        "deviceId=${deviceBtMac ?: "unknown"} controller=${controllerId ?: "unknown"} " +
+                        "peer=${session.host} hasOtherActive=$hasOtherActive strictPreferred=$strictPreferred",
+                )
+            }
+            return allowed
+        }
+
         override fun onSessionActive(session: AirPlaySession) {
             synchronized(performanceLockLifecycle) {
                 if (closed) return
@@ -342,6 +391,20 @@ class CarPlayController(
             }
             if (hasOtherActive) {
                 debugLog("Ignoring stale AirPlay session close peer=${session.host}")
+                return
+            }
+            if (session.noMainScreenTimedOut && !closed) {
+                val timedOutMac = session.deviceBtMac.takeIf { it.isNotBlank() } ?: wirelessRfcommPeerMac
+                if (!timedOutMac.isNullOrBlank()) {
+                    markWirelessHandshakeTimedOut(timedOutMac)
+                }
+                val peerLabel = session.peerDeviceName.takeIf { it.isNotBlank() }
+                    ?: session.deviceBtMac.takeIf { it.isNotBlank() }
+                    ?: session.host
+                val msg = "WL-37-NODATA: 已连上 $peerLabel 但 18 秒未收到 CarPlay 画面（请检查该 iPhone 是否开启 Siri 与锁屏 CarPlay）"
+                debugLog(msg)
+                com.carup.car.wireless.CarBtAudioRoleGuard.end(appContext)
+                fail(IOException(msg))
                 return
             }
             if (!wasActive && !closed) {
@@ -464,6 +527,8 @@ class CarPlayController(
     }
 
     fun isClosed(): Boolean = closed
+
+    fun currentActiveSession(): AirPlaySession? = activeSession
 
     fun hasActiveAirPlayAttachment(): Boolean = synchronized(lifecycleLock) {
         !closed && vpnService?.isAttached() == true
@@ -1492,15 +1557,20 @@ class CarPlayController(
                 ipv4Only = tboxBackend,
                 // HS5 自起 AP (192.168.77.1) 同样依赖 DirectedBonjour 投递 _carplay-ctrl 定向探测
                 acceptExternalProbes = tboxBackend || needsDirectedBonjour,
-                // 参照实现 qy case 3（qy.java:44-48、ny，字节码 491）：只有 TBOX 后端且有活动会话才判「不活跃」，
-                // 其余后端会话进行中照常解析与探测。
-                // 运行过期（代际不符）仍判不活跃：真正的停止由 closeWirelessStack() → close() 负责，
-                // CarPlayBonjour 的 worker 遇不活跃只丢弃当前条目、不再退出线程。
+                // 活跃会话期间无论是否为 TBOX 后端一律停止探测与对外发 /ctrl-int/1/connect，
+                // 避免车内第二台 iPhone 在手机 A 投屏放歌时被拉入端口 7000 抢屏花屏。
                 shouldContinue = {
-                    !isStaleWirelessRun(generation) && !(tboxBackend && activeSession != null)
+                    !isStaleWirelessRun(generation) && activeSession == null
                 },
                 onEvent = { event -> debugLog("wireless bonjour: $event") },
                 socketBinder = tboxBinder?.let { it::bindTcp },
+                shouldAcceptPeer = { bluetoothId ->
+                    shouldAcceptBonjourBluetoothId(
+                        bluetoothId = bluetoothId,
+                        strictPreferredBtMac = strictWirelessPreferredMac,
+                        activeRfcommPeerMac = wirelessRfcommPeerMac,
+                    )
+                },
             )
             val previousBonjour = bonjour
             bonjour = bonjourClient
@@ -1509,6 +1579,16 @@ class CarPlayController(
             }
             bonjourClient.start()
             DirectedBonjour.setControlEndpointListener { serviceName, address, port, bluetoothId ->
+                if (activeSession != null) return@setControlEndpointListener
+                if (!shouldAcceptBonjourBluetoothId(
+                        bluetoothId = bluetoothId,
+                        strictPreferredBtMac = strictWirelessPreferredMac,
+                        activeRfcommPeerMac = wirelessRfcommPeerMac,
+                    )
+                ) {
+                    debugLog("DirectedBonjour skipped non-target peer id=$bluetoothId host=${address.hostAddress}")
+                    return@setControlEndpointListener
+                }
                 val host = address.hostAddress ?: return@setControlEndpointListener
                 bonjourClient.probeExternalEndpoint(
                     CarPlayBonjourEndpoint(
@@ -2687,16 +2767,35 @@ class CarPlayController(
             bluetoothClass?.deviceClass == BluetoothClass.Device.PHONE_SMART
         }
         if (smartPhones.isEmpty()) {
+            strictWirelessPreferredMac = null
             throw IOException("No bonded PHONE_SMART devices found; pair an iPhone and retry")
         }
-        // 单台已配对手机无需排序，跳过耗时的 BluetoothProfile(HEADSET/A2DP) 代理超时探测（最多可省 6s）。
-        if (smartPhones.size == 1) {
-            return smartPhones
+        val preferredMac = com.carup.car.hs5.Hs5DevicePolicy.readPreferredBtMac(appContext).orEmpty().trim()
+        val filteredAddresses = filterPreferredWirelessBluetoothAddresses(
+            addresses = smartPhones.map { it.address },
+            preferredMac = preferredMac,
+        )
+        val filteredByAddress = smartPhones.associateBy { it.address }
+        val candidates = filteredAddresses.mapNotNull(filteredByAddress::get)
+        val strictLocked = preferredMac.isNotEmpty() &&
+            candidates.size == 1 &&
+            candidates[0].address.equals(preferredMac, ignoreCase = true)
+        strictWirelessPreferredMac = if (strictLocked) {
+            preferredMac.uppercase(java.util.Locale.ROOT)
+        } else {
+            null
         }
-        val directlyConnectedSmartPhones = smartPhones.filter(::isBluetoothDeviceConnected)
+        if (strictLocked && smartPhones.size > 1) {
+            debugLog("wireless Bluetooth strict preferred lock active mac=$strictWirelessPreferredMac (filtered ${smartPhones.size} -> 1)")
+        }
+        // 单台候选手机无需排序，跳过耗时的 BluetoothProfile(HEADSET/A2DP) 代理超时探测（最多可省 6s）。
+        if (candidates.size == 1) {
+            return candidates
+        }
+        val directlyConnectedSmartPhones = candidates.filter(::isBluetoothDeviceConnected)
         Log.i(
             IphoneCarPlayConfiguration.TAG,
-            "wireless Bluetooth bondedSmartPhones=${smartPhones.size} " +
+            "wireless Bluetooth bondedSmartPhones=${candidates.size} " +
                 "directlyConnected=${directlyConnectedSmartPhones.size}",
         )
         val connectedAddresses = if (directlyConnectedSmartPhones.isNotEmpty()) {
@@ -2712,7 +2811,6 @@ class CarPlayController(
         //   3) 当前物理蓝牙已连接设备（connectedAddresses）；
         //   4) 上次真正完成 AirPlay 建链的设备（KEY_LAST_CONNECTED_MAC，仅在 onSessionActive 写入）；
         //   5) 蓝牙地址升序。
-        val preferredMac = com.carup.car.hs5.Hs5DevicePolicy.readPreferredBtMac(appContext)
         val lastConnectedMac = runCatching {
             appContext.getSharedPreferences(PREFS_BT_PREF, Context.MODE_PRIVATE)
                 .getString(KEY_LAST_CONNECTED_MAC, null)?.trim().orEmpty()
@@ -2724,13 +2822,13 @@ class CarPlayController(
                 "timedOut=[${timedOutPeers.joinToString(",")}]",
         )
         val orderedAddresses = orderWirelessBluetoothAddresses(
-            addresses = smartPhones.map { it.address },
+            addresses = candidates.map { it.address },
             connectedAddresses = connectedAddresses,
             preferredMac = preferredMac,
             lastConnectedMac = lastConnectedMac,
             timedOutAddresses = timedOutPeers,
         )
-        val byAddress = smartPhones.associateBy { it.address }
+        val byAddress = candidates.associateBy { it.address }
         return orderedAddresses.mapNotNull(byAddress::get)
     }
 
@@ -3289,6 +3387,79 @@ class CarPlayController(
             }
         }
     }
+}
+
+internal fun filterPreferredWirelessBluetoothAddresses(
+    addresses: List<String>,
+    preferredMac: String,
+): List<String> {
+    val normalizedPreferred = preferredMac.trim().uppercase(java.util.Locale.ROOT)
+    if (normalizedPreferred.isEmpty() || addresses.size <= 1) return addresses
+    val matched = addresses.filter { it.trim().uppercase(java.util.Locale.ROOT) == normalizedPreferred }
+    return if (matched.isNotEmpty()) matched else addresses
+}
+
+internal fun isAirPlayTcpPeerAccepted(
+    hasOtherActiveLiveSession: Boolean,
+    activeRemoteIp: String?,
+    candidateRemoteIp: String?,
+): Boolean {
+    if (!hasOtherActiveLiveSession) return true
+    val active = activeRemoteIp?.trim().orEmpty()
+    val candidate = candidateRemoteIp?.trim().orEmpty()
+    if (active.isEmpty() || candidate.isEmpty()) return false
+    return active.equals(candidate, ignoreCase = true)
+}
+
+internal fun isAirPlayPeerAuthorized(
+    hasOtherActiveSession: Boolean,
+    activeControllerId: String?,
+    activeDeviceBtMac: String?,
+    activeRemoteIp: String?,
+    candidateControllerId: String?,
+    candidateDeviceBtMac: String?,
+    candidateRemoteIp: String?,
+    strictPreferredBtMac: String?,
+): Boolean {
+    val candMac = candidateDeviceBtMac?.trim()?.uppercase(java.util.Locale.ROOT).orEmpty()
+    val strictMac = strictPreferredBtMac?.trim()?.uppercase(java.util.Locale.ROOT).orEmpty()
+    if (strictMac.isNotEmpty() && candMac.isNotEmpty() && candMac != strictMac) {
+        return false
+    }
+    if (!hasOtherActiveSession) return true
+    val actMac = activeDeviceBtMac?.trim()?.uppercase(java.util.Locale.ROOT).orEmpty()
+    if (actMac.isNotEmpty() && candMac.isNotEmpty()) {
+        return actMac == candMac
+    }
+    val actCtrl = activeControllerId?.trim().orEmpty()
+    val candCtrl = candidateControllerId?.trim().orEmpty()
+    if (actCtrl.isNotEmpty() && candCtrl.isNotEmpty()) {
+        return actCtrl.equals(candCtrl, ignoreCase = true)
+    }
+    val actIp = activeRemoteIp?.trim().orEmpty()
+    val candIp = candidateRemoteIp?.trim().orEmpty()
+    if (actIp.isNotEmpty() && candIp.isNotEmpty()) {
+        return actIp.equals(candIp, ignoreCase = true)
+    }
+    return false
+}
+
+internal fun shouldAcceptBonjourBluetoothId(
+    bluetoothId: String?,
+    strictPreferredBtMac: String?,
+    activeRfcommPeerMac: String?,
+): Boolean {
+    val peerId = bluetoothId?.trim()?.uppercase(java.util.Locale.ROOT).orEmpty()
+    if (peerId.isEmpty()) return true
+    val strictMac = strictPreferredBtMac?.trim()?.uppercase(java.util.Locale.ROOT).orEmpty()
+    if (strictMac.isNotEmpty()) {
+        return peerId == strictMac
+    }
+    val rfcommMac = activeRfcommPeerMac?.trim()?.uppercase(java.util.Locale.ROOT).orEmpty()
+    if (rfcommMac.isNotEmpty()) {
+        return peerId == rfcommMac
+    }
+    return true
 }
 
 internal fun orderWirelessBluetoothAddresses(

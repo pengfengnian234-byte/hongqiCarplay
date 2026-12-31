@@ -1,14 +1,14 @@
 {
-  "tag_name": "v2.747",
-  "name": "红旗车联 v2.747",
-  "published_at": "2026-12-31T05:51:50Z",
-  "body": "### 红旗车联 v2.747（2026-12-31）\n\n#### 1. 原车 HUD 来电独立开关、3090/3092 双通道修复与 3 秒实测入口\n- **独立开关「来电同步到原车 HUD」**：设置 → 座舱联动新增开关（默认开启，关闭立即清理 HUD 屏幕且不影响方向盘接听/挂断按键，支持设置页取消回滚）。\n- **修复 3090 / 3092 双通道分流**：修复博泰 Qisi 3090/3092 因 `isHs5SosCapable=true` 误跳过 Qisi 来电通道的问题；博泰 Qisi 补齐 `ICarHUDManager` 原生 HUD 来电接口（`tx=15` 状态、`tx=68` 姓名/号码）；东软 3090/3110 对齐原厂 `Neu_Phone` 完整 8 帧（响铃/通话/挂断状态码 + 姓名/号码完整分片 + 结束帧）。\n- **新增「测试 HUD 来电（3 秒）」**：设置 → 座舱联动一键发送 3 秒测试来电并自动清屏，Toast 实时回报实际走的通道（博泰 Qisi / 东软 RPC）及底层返回结果，便于上车直接核验 HUD 硬件支持情况。\n\n#### 2. 3090 车机徽章细分与 SOS 多 KZB 探针容错\n- **顶栏车机徽章与环境明细**：仪表与座舱工具明确区分 **博泰 Qisi 3090（原厂已全屏 · 支持 30FPS）** 与 **东软单 KZB 3090（支持 30FPS）**，点击徽章直接展示完整仪表架构判定。\n- **SOS 探针兼容多 KZB**：修复 3090/3092 博泰多 KZB 无 `DashBoard_Main.kzb` 时探针中断报错的问题，改为完整探测并展示 `c100_master.kzb` / `fullmap.kzb` / `*.kzb` 清单与 `wayland_vm` 当前分辨率及帧率。\n\n- **安装包**：`HongqiCarLink-v2.747-20261231-release.apk`（42.41 MB）\n- **SHA-256**：`1C2C5D879D01866B3A3710B9804CA6F8E9ADE8EAC2342A46E205BA5997B06ED2`\n",
+  "tag_name": "v2.748",
+  "name": "红旗车联 v2.748",
+  "published_at": "2026-12-31T08:30:25Z",
+  "body": "### 红旗车联 v2.748（2026-12-31）\n\n#### 1. 彻底根治车内双 iPhone 抢连导致的「花屏弹启用 Siri → 黑屏有声失触」\n- **AirPlay 单会话独占互斥**：已有手机投屏时，在 TCP 接入、`/pair-setup`、`/pair-verify`、`SETUP` 与 `RECORD` 全链路直接拦截其他 iPhone 抢连（返回 `403` 并断开），不再顶号、不再抢走触摸焦点。\n- **活跃会话静默 Bonjour / mDNS**：HS5 本地热点建立 CarPlay 会话后立即停止对外探测 `_carplay-ctrl._tcp` 与被动应答 `_airplay._tcp`，并按 `bluetoothId` 过滤非目标设备。\n- **媒体引擎流归属权隔离**：严禁第二台手机混帧写入同一解码器或停掉主会话音频；非归属会话拆流/断开时不再误清主会话的视频解码器、SPS/PPS 配置与关键帧回调。\n\n#### 2. 手动「我的 iPhone」升级为唯一设备锁定 + 18 秒无画面自愈（根治卡「显示画面 63 秒」）\n- **手动指定即为唯一允许设备**：在设置 → 上车即连 → 我的 iPhone 手动选中主力手机后，蓝牙 RFCOMM、保活唤醒、Bonjour 与 AirPlay `SETUP` 全链路严格只放行该 MAC；即使车内另一台 iPhone 通过苹果 Wi-Fi 密码共享自动连上热点也会被直接拒掉。\n- **18 秒无画面超时（`WL-37-NODATA`）**：会话 `SETUP/RECORD` 后超过 18 秒未建 110 主屏流（即使对端持续发送 `/feedback` 心跳）立即收口、降权该设备并提示具体手机名检查 Siri 与锁屏 CarPlay。\n\n#### 3. 主屏视频解码与 Surface 重绑自愈\n- **Surface 换面防黑屏**：引入自增 `surfaceGeneration` 避免复用同 `Surface` 对象跳过换面；Android 9 换面强制干净重建解码器并主动拉取 IDR 关键帧；补齐后台复用会话后的 `activeAirPlaySession` 与 `surfaceCreated` 拉关键帧。\n- **硬解假死自动重启与 H.264 软解兜底**：连续有入帧但 3 秒不出图自动重启解码器并重拉关键帧；硬件 H.264 连续失败 3 次自动降级系统软件解码器（`OMX.google.h264.decoder` / `c2.android.avc.decoder`），静态放歌画面零误触发。\n\n- **安装包**：`HongqiCarLink-v2.748-20261231-release.apk`（42.42 MB）\n- **SHA-256**：`3F323CE0B1C5E95648A67EA7123C31C099CCC2399FC32F6B0FBE8909AFF0E1C6`\n",
   "assets": [
     {
-      "name": "HongqiCarLink-v2.747-20261231-release.apk",
-      "size": 44470429,
-      "digest": "sha256:1c2c5d879d01866b3a3710b9804ca6f8e9ade8eac2342a46e205ba5997b06ed2",
-      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.747/HongqiCarLink-v2.747-20261231-release.apk"
+      "name": "HongqiCarLink-v2.748-20261231-release.apk",
+      "size": 44478037,
+      "digest": "sha256:3f323ce0b1c5e95648a67ea7123c31c099ccc2399fc32f6b0fbe8909aff0e1c6",
+      "browser_download_url": "https://github.com/pengfengnian234-byte/hongqiCarplay/releases/download/v2.748/HongqiCarLink-v2.748-20261231-release.apk"
     }
   ]
 }

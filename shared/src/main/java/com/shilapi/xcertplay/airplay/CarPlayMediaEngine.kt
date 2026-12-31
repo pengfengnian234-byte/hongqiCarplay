@@ -81,6 +81,10 @@ class CarPlayMediaEngine(
     }
 
     override fun onScreen(session: AirPlaySession, type: Int, stream: Map<String, Any?>): Int? {
+        if (streams.keys.any { it.type == type && it.session !== session }) {
+            runCatching { Log.w(TAG, "rejecting screen stream type=$type from non-owner session; active owner present") }
+            return null
+        }
         val key = outputKey(session, stream) ?: return null
         val streamKey = StreamKey(session, type)
         Log.i(TAG, "airplay screen key connectionID=${unsignedPlistDecimal(stream["streamConnectionID"])}")
@@ -156,8 +160,11 @@ class CarPlayMediaEngine(
             runCatching { Log.i(TAG, "ignored stale screen close type=${streamKey.type}") }
             return
         }
-        sink.onVideoRecoveryHandler(streamKey.type, null)
-        sink.onScreenStreamActive(streamKey.type, false)
+        val ownedByOther = streams.keys.any { it.type == streamKey.type && it.session !== session }
+        if (!ownedByOther) {
+            sink.onVideoRecoveryHandler(streamKey.type, null)
+            sink.onScreenStreamActive(streamKey.type, false)
+        }
         if (streamKey.type == STREAM_TYPE_ALT_SCREEN) {
             runCatching { Log.w(TAG, "alternate screen degraded type=111; awaiting peer SETUP") }
             return
@@ -166,6 +173,10 @@ class CarPlayMediaEngine(
     }
 
     override fun onAudio(session: AirPlaySession, type: Int, stream: Map<String, Any?>): Map<String, Any?>? {
+        if (streams.keys.any { it.type == type && it.session !== session }) {
+            runCatching { Log.w(TAG, "rejecting audio stream type=$type from non-owner session; active owner present") }
+            return null
+        }
         val streamKey = StreamKey(session, type)
         streams.remove(streamKey)?.close()
         audioMeta.remove(type)
@@ -405,6 +416,11 @@ class CarPlayMediaEngine(
             streams.remove(StreamKey(session, type))?.close()
         }
         stopMicrophone(StreamKey(session, type))
+        val ownedByOther = streams.keys.any { it.type == type && it.session !== session }
+        if (ownedByOther) {
+            runCatching { Log.i(TAG, "ignored teardown cleanup for type=$type still owned by active session") }
+            return
+        }
         audioMeta.remove(type)
         audioCaptures.remove(type)?.close()
         sink.onAudioStopped(type)
@@ -418,18 +434,26 @@ class CarPlayMediaEngine(
         clearPendingIapTunnel(session)
         pendingMicrophone.keys.filter { it.session === session }.forEach(::stopMicrophone)
         val sessionStreams = streams.keys.filter { it.session === session }
+        sessionStreams.forEach { streams.remove(it)?.close() }
+        val otherSessionTypes = streams.keys.filter { it.session !== session }.mapTo(HashSet()) { it.type }
         sessionStreams
-            .filter { isScreenStreamType(it.type) }
+            .filter { isScreenStreamType(it.type) && it.type !in otherSessionTypes }
             .forEach {
                 sink.onVideoRecoveryHandler(it.type, null)
                 sink.onScreenStreamActive(it.type, false)
             }
-        sessionStreams.forEach { streams.remove(it)?.close() }
-        sessionStreams.filter { it.type in STREAM_TYPE_MAIN_AUDIO..STREAM_TYPE_MAIN_HIGH_AUDIO }
-            .forEach { sink.onAudioStopped(it.type) }
-        audioMeta.clear()
-        audioCaptures.values.forEach(AudioPacketCapture::close)
-        audioCaptures.clear()
+        sessionStreams
+            .filter { it.type in STREAM_TYPE_MAIN_AUDIO..STREAM_TYPE_MAIN_HIGH_AUDIO && it.type !in otherSessionTypes }
+            .forEach {
+                audioMeta.remove(it.type)
+                audioCaptures.remove(it.type)?.close()
+                sink.onAudioStopped(it.type)
+            }
+        if (otherSessionTypes.none { it in STREAM_TYPE_MAIN_AUDIO..STREAM_TYPE_MAIN_HIGH_AUDIO }) {
+            audioMeta.clear()
+            audioCaptures.values.forEach(AudioPacketCapture::close)
+            audioCaptures.clear()
+        }
     }
 
     private fun replacePendingIapTunnel(session: AirPlaySession, next: PendingIapTunnel) {

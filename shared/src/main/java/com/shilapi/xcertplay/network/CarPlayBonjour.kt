@@ -118,6 +118,7 @@ class CarPlayBonjour(
     private val ipv4Only: Boolean = false,
     private val acceptExternalProbes: Boolean = ipv4Only,
     private val socketBinder: ((Socket) -> Unit)? = null,
+    private val shouldAcceptPeer: (bluetoothId: String?) -> Boolean = { true },
 ) : Closeable {
     private val nsdManager = (context.applicationContext ?: context)
         .getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -365,6 +366,7 @@ class CarPlayBonjour(
                 override fun handleDirected(item: DirectedProbe) {
                     // 参照实现 hy.b() 入口：关闭或判据为假就丢弃这条，不发 Resolved
                     if (shouldDropBonjourWork(closed, shouldContinue())) return
+                    if (!shouldAcceptPeer(item.endpoint.bluetoothId)) return
                     probe(item.endpoint, item.address)?.let(::emit)
                 }
 
@@ -394,6 +396,7 @@ class CarPlayBonjour(
             ?.get("id")
             ?.let(::decodeTxtValue)
             ?.takeIf { it.isNotBlank() }
+        if (!shouldAcceptPeer(bluetoothId)) return
         // Resolved 事件改由 probe() 在入口判据之后发出（参照实现 hy.b()：a(ky) 在判据检查之后）
         probe(
             CarPlayBonjourEndpoint(
