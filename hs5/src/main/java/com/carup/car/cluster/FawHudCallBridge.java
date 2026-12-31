@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.Log;
 
+import com.carup.car.hs5.Hs5DevicePolicy;
 import com.carup.car.panel.Hs5FirmwareCheck;
 
 import java.lang.reflect.Constructor;
@@ -47,8 +48,15 @@ public final class FawHudCallBridge {
     private static int pendingLength = -1;
     private static String lastDisplayedLabel = null;
     private static String latestRetryTarget = null;
+    private static volatile int activeHudTelStatus = 1;
+    private static volatile String activeHudRawNumber = "";
     private static boolean retryDirty = false;
     private static long lastErrorLogMs = 0L;
+    private static volatile java.util.concurrent.ScheduledFuture<?> testClearFuture;
+
+    public interface TestCallback {
+        void onResult(String message);
+    }
 
     private static Rpc reflection;
     private static Object rpcService;
@@ -105,14 +113,19 @@ public final class FawHudCallBridge {
         if (context == null) return;
         final Context app = context.getApplicationContext();
         if (app == null) return;
-        boolean enabled = false;
         boolean qisi = false;
+        boolean enabled = false;
         try {
-            enabled = Hs5FirmwareCheck.detect(app).isHs5SosCapable;
+            qisi = QisiClusterBridge.available(app);
         } catch (Throwable ignored) {}
         try {
-            qisi = !enabled && QisiClusterBridge.available(app);
+            // 3090/3092 博泰 Qisi 版 isHs5SosCapable 也为 true，必须优先走 Qisi HUD 来电通道；
+            // 仅非 Qisi 的东软 3110/3090 走 IRpcControl (cmd=1882)。
+            enabled = !qisi && Hs5FirmwareCheck.detect(app).isHs5SosCapable;
         } catch (Throwable ignored) {}
+        if (qisi) {
+            try { QisiHudBridge.start(app); } catch (Throwable ignored) {}
+        }
         synchronized (LOCK) {
             appCtx = app;
             hs5Enabled = enabled;
@@ -120,6 +133,8 @@ public final class FawHudCallBridge {
             activeCalls.clear();
             lastDisplayedLabel = null;
             latestRetryTarget = null;
+            activeHudTelStatus = 1;
+            activeHudRawNumber = "";
             retryDirty = false;
             if (!enabled && !qisi) {
                 return;
@@ -131,7 +146,7 @@ public final class FawHudCallBridge {
                     return t;
                 });
             }
-            if (enabled && retryScheduler == null) {
+            if (retryScheduler == null) {
                 retryScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
                     Thread t = new Thread(r, "CarUp-HudRetry");
                     t.setDaemon(true);
@@ -235,19 +250,243 @@ public final class FawHudCallBridge {
         if (messageId != MSG_CALL_STATE_UPDATE || payload == null || payload.length == 0) {
             return;
         }
-        final boolean enabled;
         final ExecutorService exec;
         synchronized (LOCK) {
-            enabled = hs5Enabled || qisiCallEnabled;
+            if (!hs5Enabled && !qisiCallEnabled) {
+                // 非车机仍需维护 activeCalls 供方控按键查询，仅在未 start 时跳过
+                if (appCtx == null) {
+                    return;
+                }
+            }
             exec = worker;
         }
-        if (!enabled || exec == null) {
+        if (exec == null) {
             return;
         }
         final byte[] copy = payload.clone();
         try {
             exec.execute(() -> handleCallPayload(copy));
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * 设置页切换「来电同步到原车 HUD」开关时立即生效：
+     * - 关闭：立即清 HUD 屏幕并停 2s 重发，不清空 activeCalls（方控接听/挂断不受影响）；
+     * - 打开：若当前正有来电/通话，立即补推到 HUD。
+     */
+    public static void onHudCallForwardingChanged(boolean enabled) {
+        final ExecutorService exec;
+        final boolean doHs5;
+        final boolean doQisi;
+        final String labelToShow;
+        final CallEntry qisiEntry;
+        synchronized (LOCK) {
+            doHs5 = hs5Enabled;
+            doQisi = qisiCallEnabled;
+            exec = worker;
+            if (!enabled) {
+                lastDisplayedLabel = null;
+                latestRetryTarget = null;
+                retryDirty = false;
+                cancelHidlRetryLocked();
+                labelToShow = null;
+                qisiEntry = null;
+            } else {
+                qisiEntry = selectHighestPriorityEntry();
+                labelToShow = selectHighestPriorityLabel();
+                activeHudTelStatus = toHudTelStatus(qisiEntry);
+                activeHudRawNumber = qisiEntry != null && qisiEntry.remoteId != null ? qisiEntry.remoteId : "";
+            }
+        }
+        if (exec == null || (!doHs5 && !doQisi)) {
+            return;
+        }
+        try {
+            exec.execute(() -> {
+                if (doQisi) {
+                    syncQisiCall(enabled ? qisiEntry : null);
+                }
+                if (doHs5) {
+                    syncDisplayLocked(enabled ? labelToShow : null);
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * 上车一键测试 HUD 来电显示（推送 3 秒测试文本后自动清屏，并通过回调回报实际通道与结果）。
+     */
+    public static void runHudCallTest(Context context, TestCallback callback) {
+        if (context == null) {
+            if (callback != null) callback.onResult("✗ 无法执行测试：上下文不可用");
+            return;
+        }
+        final Context app = context.getApplicationContext();
+        if (app == null) {
+            if (callback != null) callback.onResult("✗ 无法执行测试：上下文不可用");
+            return;
+        }
+        Thread t = new Thread(() -> {
+            String msg;
+            try {
+                boolean qisi = QisiClusterBridge.available(app);
+                boolean sos = Hs5FirmwareCheck.detect(app).isHs5SosCapable;
+                if (qisi) {
+                    QisiHudBridge.start(app);
+                    for (int i = 0; i < 10 && !QisiHudBridge.isConnected(); i++) {
+                        try { Thread.sleep(50L); } catch (InterruptedException ignored) { break; }
+                    }
+                    boolean stOk = QisiHudBridge.setIncomeTelStatus(1);
+                    boolean infoOk = QisiHudBridge.sendIncomeTelInfo("测试来电", "10086");
+                    boolean clOk = QisiClusterBridge.sendCallInfo(app, 0, "测试来电", 0, "10086", 1);
+                    if (stOk || infoOk) {
+                        msg = "✓ 已通过博泰 Qisi 通道发送 3 秒测试来电（状态=" + stOk + "，文本=" + infoOk
+                                + "），请看挡风玻璃 HUD";
+                        scheduleTestClear(app, true);
+                    } else {
+                        msg = "✗ 博泰 Qisi HUD 接口未返回成功（服务已连=" + QisiHudBridge.isConnected()
+                                + "，状态=" + stOk + "，文本=" + infoOk + "，仪表=" + clOk + "）";
+                    }
+                } else if (sos) {
+                    String err = sendTestFramesHs5(app);
+                    if (err == null) {
+                        msg = "✓ 已通过东软 RPC (cmd=1882) 发送 3 秒测试来电，请看挡风玻璃 HUD";
+                        scheduleTestClear(app, false);
+                    } else {
+                        msg = "✗ 东软 RPC (cmd=1882) 发送失败：" + err;
+                    }
+                } else {
+                    msg = "ℹ 当前设备非红旗 HS5 车机（未检测到 Qisi 或 SOS/RPC 通道），无法驱动原车 HUD";
+                }
+            } catch (Throwable tr) {
+                msg = "✗ 测试异常：" + tr.getClass().getSimpleName() + " " + tr.getMessage();
+            }
+            if (callback != null) {
+                callback.onResult(msg);
+            }
+        }, "CarUp-HudCallTest");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void scheduleTestClear(final Context app, final boolean isQisi) {
+        java.util.concurrent.ScheduledExecutorService sched;
+        synchronized (LOCK) {
+            if (testClearFuture != null) {
+                try { testClearFuture.cancel(false); } catch (Throwable ignored) {}
+            }
+            if (retryScheduler == null || retryScheduler.isShutdown()) {
+                retryScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread t = new Thread(r, "CarUp-HudRetry");
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            sched = retryScheduler;
+            testClearFuture = sched.schedule(() -> {
+                synchronized (LOCK) {
+                    if (!activeCalls.isEmpty()) {
+                        return;
+                    }
+                }
+                try {
+                    if (isQisi) {
+                        QisiHudBridge.setIncomeTelStatus(3);
+                        QisiHudBridge.sendIncomeTelInfo("", "");
+                        QisiClusterBridge.sendCallInfo(app, 0, "", 0, "", 0);
+                    } else {
+                        synchronized (FawHudCallBridge.class) {
+                            if (pendingLength >= 0 && pendingLength < 73) {
+                                sendFrame(frame2(244, 3));
+                                sendFrame(frame2(248, pendingLength));
+                                savePendingLength(app, -1);
+                                pendingLength = -1;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }, 3000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private static synchronized String sendTestFramesHs5(Context app) {
+        try {
+            if (pendingLength >= 0 && pendingLength < 73) {
+                sendFrame(frame2(244, 3));
+                sendFrame(frame2(248, pendingLength));
+                savePendingLength(app, -1);
+                pendingLength = -1;
+            }
+            sendFrame(frame2(230, 2));
+            byte[] nameBytes = sanitizeLabel("测试来电").getBytes(StandardCharsets.UTF_8);
+            byte[] numBytes = sanitizeNumberDigits("10086").getBytes(StandardCharsets.UTF_8);
+            savePendingLength(app, nameBytes.length);
+            pendingLength = nameBytes.length;
+            List<byte[]> frames = buildHs5CallFrames(1, nameBytes, numBytes);
+            for (byte[] f : frames) {
+                sendFrame(f);
+            }
+            return null;
+        } catch (Throwable t) {
+            rpcService = null;
+            reflection = null;
+            String m = t.getMessage();
+            return t.getClass().getSimpleName() + (m == null || m.isEmpty() ? "" : (": " + m));
+        }
+    }
+
+    /** 将 iAP2 通话状态转为 3110/3092 原厂 HUD 状态码：1=振铃，2=通话中，3=挂断/空闲。 */
+    static int toHudTelStatus(CallEntry entry) {
+        if (entry == null) return 3;
+        if (entry.status == 2) return 1;
+        if (entry.status == 1 || entry.status == 3 || entry.status == 4 || entry.status == 5) return 2;
+        return 3;
+    }
+
+    public static String sanitizeNumberDigits(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String cleaned = sanitizeCallNumber(raw);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < cleaned.length() && sb.length() < 24; i++) {
+            char c = cleaned.charAt(i);
+            if ((c >= '0' && c <= '9') || c == '+') {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 对齐 3110 原厂 Neu_Phone：发齐 244(状态) + 241..243(姓名3片) + 245..247(号码3片) + 248(长度结束帧)。 */
+    public static List<byte[]> buildHs5CallFrames(int telStatus, byte[] nameBytes, byte[] numBytes) {
+        List<byte[]> frames = new ArrayList<byte[]>();
+        frames.add(frame2(244, telStatus));
+        for (int chunkIdx = 0; chunkIdx < 3; chunkIdx++) {
+            byte[] chunk = new byte[25];
+            chunk[0] = (byte) (241 + chunkIdx);
+            Arrays.fill(chunk, 1, 25, (byte) 48);
+            int offset = chunkIdx * 24;
+            if (nameBytes != null && offset < nameBytes.length) {
+                int copyLen = Math.min(24, nameBytes.length - offset);
+                System.arraycopy(nameBytes, offset, chunk, 1, copyLen);
+            }
+            frames.add(chunk);
+        }
+        for (int chunkIdx = 0; chunkIdx < 3; chunkIdx++) {
+            byte[] chunk = new byte[25];
+            chunk[0] = (byte) (245 + chunkIdx);
+            int offset = chunkIdx * 24;
+            if (numBytes != null && offset < numBytes.length) {
+                int copyLen = Math.min(24, numBytes.length - offset);
+                System.arraycopy(numBytes, offset, chunk, 1, copyLen);
+            }
+            frames.add(chunk);
+        }
+        byte[] endFrame = new byte[25];
+        endFrame[0] = (byte) 248;
+        endFrame[1] = (byte) (nameBytes == null ? 0 : Math.min(72, nameBytes.length));
+        endFrame[2] = (byte) (numBytes == null ? 0 : Math.min(72, numBytes.length));
+        frames.add(endFrame);
+        return frames;
     }
 
     private static void submitClearAndUpdate(final String targetLabel) {
@@ -288,27 +527,34 @@ public final class FawHudCallBridge {
         String labelToShow;
         boolean doHs5;
         boolean doQisi;
+        boolean hudCallAllowed;
         CallEntry qisiEntry = null;
         synchronized (LOCK) {
             doHs5 = hs5Enabled;
             doQisi = qisiCallEnabled;
-            if (!doHs5 && !doQisi) return;
             if (!parseAndApplyCallUpdate(payload)) {
                 return;
             }
-            labelToShow = selectHighestPriorityLabel();
-            if (doQisi) {
-                qisiEntry = selectHighestPriorityEntry();
-            }
-            if (!doQisi && equalsNullable(labelToShow, lastDisplayedLabel)) {
+            if (!doHs5 && !doQisi) return;
+            hudCallAllowed = Hs5DevicePolicy.isHudCallForwardingEnabled(appCtx);
+            qisiEntry = selectHighestPriorityEntry();
+            labelToShow = hudCallAllowed ? selectHighestPriorityLabel() : null;
+            activeHudTelStatus = toHudTelStatus(qisiEntry);
+            activeHudRawNumber = qisiEntry != null && qisiEntry.remoteId != null ? qisiEntry.remoteId : "";
+            if (!hudCallAllowed) {
+                if (lastDisplayedLabel == null && !doQisi) {
+                    return;
+                }
+            } else if (!doQisi && equalsNullable(labelToShow, lastDisplayedLabel)) {
                 return;
             }
         }
         IncidentArchiveManager.recordEvent(
                 IncidentArchiveManager.CAT_CALL,
-                "hud call update qisi=" + doQisi + " hs5=" + doHs5 + " hasLabel=" + (labelToShow != null));
+                "hud call update qisi=" + doQisi + " hs5=" + doHs5
+                        + " allowed=" + hudCallAllowed + " hasLabel=" + (labelToShow != null));
         if (doQisi) {
-            syncQisiCall(qisiEntry);
+            syncQisiCall(hudCallAllowed ? qisiEntry : null);
         }
         if (doHs5) {
             syncDisplayLocked(labelToShow);
@@ -334,13 +580,16 @@ public final class FawHudCallBridge {
         try {
             if (entry == null) {
                 QisiClusterBridge.sendCallInfo(ctx, 0, "", 0, "", 0);
+                QisiHudBridge.setIncomeTelStatus(3);
+                QisiHudBridge.sendIncomeTelInfo("", "");
             } else {
                 int qisiStatus = (entry.status == 2) ? 1 : (entry.status == 4 || entry.status == 1 || entry.status == 3 || entry.status == 5 ? 2 : 0);
-                QisiClusterBridge.sendCallInfo(ctx, 0,
-                        entry.displayName == null ? "" : entry.displayName,
-                        0,
-                        entry.remoteId == null ? "" : entry.remoteId,
-                        qisiStatus);
+                String name = entry.displayName == null ? "" : entry.displayName;
+                String phone = entry.remoteId == null ? "" : entry.remoteId;
+                QisiClusterBridge.sendCallInfo(ctx, 0, name, 0, phone, qisiStatus);
+                int hudStatus = toHudTelStatus(entry);
+                QisiHudBridge.setIncomeTelStatus(hudStatus);
+                QisiHudBridge.sendIncomeTelInfo(name.isEmpty() ? phone : name, phone);
             }
         } catch (Throwable ignored) {}
     }
@@ -583,20 +832,12 @@ public final class FawHudCallBridge {
             savePendingLength(ctx, bytes.length);
             pendingLength = bytes.length;
 
-            List<byte[]> frames = new ArrayList<byte[]>();
-            frames.add(frame2(244, 1));
-            int chunkIdx = 0;
-            for (int offset = 0; offset < bytes.length; offset += 24) {
-                byte[] chunk = new byte[25];
-                chunk[0] = (byte) (241 + chunkIdx);
-                Arrays.fill(chunk, 1, 25, (byte) 48);
-                int copyLen = Math.min(24, bytes.length - offset);
-                System.arraycopy(bytes, offset, chunk, 1, copyLen);
-                frames.add(chunk);
-                chunkIdx++;
+            int telStatus = activeHudTelStatus;
+            if (telStatus != 1 && telStatus != 2) {
+                telStatus = 1;
             }
-            frames.add(frame2(245, 0));
-            frames.add(frame2(248, bytes.length));
+            byte[] numBytes = sanitizeNumberDigits(activeHudRawNumber).getBytes(StandardCharsets.UTF_8);
+            List<byte[]> frames = buildHs5CallFrames(telStatus, bytes, numBytes);
             for (byte[] f : frames) {
                 sendFrame(f);
             }
@@ -676,8 +917,7 @@ public final class FawHudCallBridge {
             throw new IllegalArgumentException("invalid HUD frame length");
         }
         int sub = payload[0] & 0xFF;
-        if (sub != 230 && sub != 241 && sub != 242 && sub != 243
-                && sub != 244 && sub != 245 && sub != 248) {
+        if (sub != 230 && (sub < 241 || sub > 248)) {
             throw new IllegalArgumentException("invalid HUD subcode=" + sub);
         }
         ensureRpcService();

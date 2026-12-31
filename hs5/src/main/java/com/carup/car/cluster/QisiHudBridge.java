@@ -40,6 +40,7 @@ public final class QisiHudBridge {
     private static final int TRANSACT_NEXT_CROSS_DISTANCE = 7;
     private static final int TRANSACT_SET_THEME = 11;
     private static final int TRANSACT_GET_THEME = 12;
+    private static final int TRANSACT_INCOME_TEL_STATUS = 15;
     private static final int TRANSACT_GET_CRUISE = 21;
     private static final int TRANSACT_GET_SPEED = 23;
     private static final int TRANSACT_INTERSECTION = 24;
@@ -56,6 +57,7 @@ public final class QisiHudBridge {
     private static final int TRANSACT_CAMERA_DISTANCE = 48;
     private static final int TRANSACT_NEXT_ROAD_NAME = 49;
     private static final int TRANSACT_LANE_TYPE = 57;
+    private static final int TRANSACT_INCOME_TEL_INFO = 68;
     private static final int TRANSACT_CROSS_RANGE_DISTANCE = 70;
 
     private static final Object LOCK = new Object();
@@ -258,6 +260,56 @@ public final class QisiHudBridge {
 
     public static boolean sendCameraDistance(int meters) {
         return intCall(TRANSACT_CAMERA_DISTANCE, meters);
+    }
+
+    public static boolean isConnected() {
+        IBinder module = hud;
+        return module != null && module.isBinderAlive();
+    }
+
+    /**
+     * 3092/3090 Qisi 原生 HUD 来电状态（ICarHUDManager tx=15 -> CAN 125）。
+     * 实证有效值：1=来电振铃，2=通话中，3=挂断/清除。
+     */
+    public static boolean setIncomeTelStatus(int status) {
+        return intCall(TRANSACT_INCOME_TEL_STATUS, status);
+    }
+
+    /**
+     * 3092/3090 Qisi 原生 HUD 来电姓名/号码（ICarHUDManager tx=68 -> CarConnectManager.sendHUDIncomeTelInfo）。
+     */
+    public static boolean sendIncomeTelInfo(String name, String number) {
+        IBinder module = hud;
+        if (module == null) {
+            Context context;
+            synchronized (LOCK) {
+                context = app;
+            }
+            if (context != null) ensureBind(context);
+            return false;
+        }
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(HUD_DESC);
+            data.writeString(name == null ? "" : name);
+            data.writeString(number == null ? "" : number);
+            if (!module.transact(TRANSACT_INCOME_TEL_INFO, data, reply, 0)) {
+                Log.w(TAG, "transaction " + TRANSACT_INCOME_TEL_INFO + " not handled");
+                return false;
+            }
+            reply.readException();
+            int result = reply.dataAvail() >= 4 ? reply.readInt() : -1;
+            Log.i(TAG, "hud incomeTel name=" + name + " number=" + number + " result=" + result);
+            return result >= 0;
+        } catch (Throwable failure) {
+            Log.w(TAG, "hud incomeTel failed: " + failure.getClass().getSimpleName(), failure);
+            hud = null;
+            return false;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
     }
 
     public static boolean sendCrossRangeAndDistance(int range, int meters) {

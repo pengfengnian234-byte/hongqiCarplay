@@ -238,6 +238,9 @@ fun HongqiSettingsScreen(
     onToggleReturnBall: (Boolean) -> Unit,
     hudForwardingEnabled: Boolean,
     onToggleHudForwarding: (Boolean) -> Unit,
+    hudCallForwardingEnabled: Boolean = true,
+    onToggleHudCallForwarding: (Boolean) -> Unit = {},
+    onTestHudCall: () -> Unit = {},
     screenOffGraceSeconds: Int,
     onSelectScreenOffGraceSeconds: (Int) -> Unit,
     btAutoToggle: Boolean,
@@ -330,6 +333,9 @@ fun HongqiSettingsScreen(
                     onToggleReturnBall = onToggleReturnBall,
                     hudForwardingEnabled = hudForwardingEnabled,
                     onToggleHudForwarding = onToggleHudForwarding,
+                    hudCallForwardingEnabled = hudCallForwardingEnabled,
+                    onToggleHudCallForwarding = onToggleHudCallForwarding,
+                    onTestHudCall = onTestHudCall,
                     onOpenClusterTools = onOpenClusterTools,
                     clusterThemeLabel = clusterThemeLabel,
                     clusterThemeHasCenter = clusterThemeHasCenter,
@@ -1377,6 +1383,9 @@ private fun SimplifiedSettingsHome(
     onToggleReturnBall: (Boolean) -> Unit,
     hudForwardingEnabled: Boolean,
     onToggleHudForwarding: (Boolean) -> Unit,
+    hudCallForwardingEnabled: Boolean = true,
+    onToggleHudCallForwarding: (Boolean) -> Unit = {},
+    onTestHudCall: () -> Unit = {},
     onOpenClusterTools: () -> Unit,
     clusterThemeLabel: String = "",
     clusterThemeHasCenter: Boolean = false,
@@ -1792,6 +1801,20 @@ private fun SimplifiedSettingsHome(
                         title = "导航同步到原车 HUD",
                         checked = hudForwardingEnabled,
                         onCheckedChange = onToggleHudForwarding,
+                    )
+                    HorizontalDivider(color = p.border, thickness = 0.8.dp)
+                    SimpleSwitchRow(
+                        p = p,
+                        title = "来电同步到原车 HUD",
+                        checked = hudCallForwardingEnabled,
+                        onCheckedChange = onToggleHudCallForwarding,
+                    )
+                    HorizontalDivider(color = p.border, thickness = 0.8.dp)
+                    SimpleNavRow(
+                        p = p,
+                        title = "测试 HUD 来电",
+                        trailing = "发送 3 秒测试",
+                        onClick = onTestHudCall,
                     )
                     HorizontalDivider(color = p.border, thickness = 0.8.dp)
                     SimpleNavRow(

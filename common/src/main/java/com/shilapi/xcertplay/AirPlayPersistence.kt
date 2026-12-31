@@ -1108,6 +1108,7 @@ object SettingsRollback {
         SettingKey(FILE_AIRPLAY, "cluster_enabled"),
         SettingKey(FILE_AIRPLAY, "cluster_mirror_main"),
         SettingKey(FILE_AIRPLAY, "hud_forwarding_enabled"),
+        SettingKey(FILE_AIRPLAY, "hud_call_forwarding_enabled"),
         SettingKey(FILE_AIRPLAY, "bt_auto_toggle_v1"),
         // ---- xcertplay_airplay：整数 ----
         SettingKey(FILE_AIRPLAY, "display_scale_tenths"),
@@ -1235,6 +1236,7 @@ object SettingsRollback {
         val clusterWindow: Boolean,
         val returnBall: Boolean,
         val hudForwarding: Boolean,
+        val hudCallForwarding: Boolean = true,
         val audioFocus: Boolean,
         val diagnosticLogging: Boolean,
     )
@@ -1245,6 +1247,7 @@ object SettingsRollback {
         val clusterWindowTo: Boolean?,
         val returnBallTo: Boolean?,
         val hudForwardingTo: Boolean?,
+        val hudCallForwardingTo: Boolean?,
         val audioFocusTo: Boolean?,
         val diagnosticLoggingTo: Boolean?,
     )
@@ -1254,6 +1257,7 @@ object SettingsRollback {
         clusterWindowTo = after.clusterWindow.takeIf { it != before.clusterWindow },
         returnBallTo = after.returnBall.takeIf { it != before.returnBall },
         hudForwardingTo = after.hudForwarding.takeIf { it != before.hudForwarding },
+        hudCallForwardingTo = after.hudCallForwarding.takeIf { it != before.hudCallForwarding },
         audioFocusTo = after.audioFocus.takeIf { it != before.audioFocus },
         diagnosticLoggingTo = after.diagnosticLogging.takeIf { it != before.diagnosticLogging },
     )

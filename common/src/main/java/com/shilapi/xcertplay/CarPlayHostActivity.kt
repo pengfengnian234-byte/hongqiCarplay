@@ -716,6 +716,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private var hs5KeepAliveEnabled by mutableStateOf(false)
     private var hs5ReturnBallEnabled by mutableStateOf(true)
     private var hs5HudForwardingEnabled by mutableStateOf(true)
+    private var hs5HudCallForwardingEnabled by mutableStateOf(true)
     private var hs5ScreenOffGraceSec by mutableIntStateOf(1)
     /** 参照实现 ia.java:2847「仪表主题」：当前 Ultra 主题布局·调色板标签，设置页入口展示。 */
     private var hs5ClusterThemeLabel by mutableStateOf("")
@@ -1648,6 +1649,7 @@ class CarPlayHostActivity : ComponentActivity() {
         hs5KeepAliveEnabled = KeepAliveBoot.isKeepAliveOn(this)
         hs5ReturnBallEnabled = Hs5DevicePolicy.isReturnBallEnabled(this)
         hs5HudForwardingEnabled = Hs5DevicePolicy.isHudForwardingEnabled(this)
+        hs5HudCallForwardingEnabled = Hs5DevicePolicy.isHudCallForwardingEnabled(this)
         hs5ScreenOffGraceSec = Hs5DevicePolicy.readScreenOffGraceSeconds(this)
         if (HongqiSplashOverlay.isShowing() && hs5ClusterThemeLabel.isBlank()) {
             val appCtx = applicationContext
@@ -5610,6 +5612,9 @@ class CarPlayHostActivity : ComponentActivity() {
         if (reapply.hudForwardingTo == false) {
             runCatching { FawNavigationBridge.onHudForwardingDisabled() }
         }
+        reapply.hudCallForwardingTo?.let { on ->
+            runCatching { FawHudCallBridge.onHudCallForwardingChanged(on) }
+        }
         reapply.audioFocusTo?.let { on ->
             CarPlayBackgroundSession.audioFocus(this).setEnabled(on)
             CarPlayBackgroundSession.snapshot()?.sink?.setAudioFocusEnabled(on)
@@ -5636,6 +5641,7 @@ class CarPlayHostActivity : ComponentActivity() {
         clusterWindow = hs5ClusterEnabled || clusterMirrorMain,
         returnBall = hs5ReturnBallEnabled,
         hudForwarding = hs5HudForwardingEnabled,
+        hudCallForwarding = hs5HudCallForwardingEnabled,
         audioFocus = audioFocusEnabled,
         diagnosticLogging = diagnosticLoggingEnabled,
     )
@@ -7130,6 +7136,20 @@ class CarPlayHostActivity : ComponentActivity() {
                     Hs5DevicePolicy.setHudForwardingEnabled(this@CarPlayHostActivity, enabled)
                     if (!enabled) {
                         runCatching { FawNavigationBridge.onHudForwardingDisabled() }
+                    }
+                },
+                hudCallForwardingEnabled = hs5HudCallForwardingEnabled,
+                onToggleHudCallForwarding = { enabled ->
+                    hs5HudCallForwardingEnabled = enabled
+                    Hs5DevicePolicy.setHudCallForwardingEnabled(this@CarPlayHostActivity, enabled)
+                    runCatching { FawHudCallBridge.onHudCallForwardingChanged(enabled) }
+                },
+                onTestHudCall = {
+                    Toast.makeText(this@CarPlayHostActivity, "正在发送 3 秒 HUD 来电测试…", Toast.LENGTH_SHORT).show()
+                    FawHudCallBridge.runHudCallTest(this@CarPlayHostActivity) { result ->
+                        runOnUiThread {
+                            Toast.makeText(this@CarPlayHostActivity, result, Toast.LENGTH_LONG).show()
+                        }
                     }
                 },
                 screenOffGraceSeconds = hs5ScreenOffGraceSec,

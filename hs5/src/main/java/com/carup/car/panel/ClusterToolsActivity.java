@@ -1440,11 +1440,18 @@ public final class ClusterToolsActivity extends Activity {
         TextView tv = new TextView(this);
         StringBuilder sb = new StringBuilder();
         sb.append("• 识别系统版本：").append(fwInfo.versionLabel).append("\n");
+        sb.append("• 仪表架构判定：").append(fwInfo.is3092Family
+                ? "博泰 Qisi 多 KZB（和 3092 同源，原厂自带 1920×720 + fullmap.kzb，不用刷 V14）"
+                : (fwInfo.isStrict3110
+                ? "东软单 KZB（DashBoard_Main.kzb，原厂 1030×509，支持 V14 全屏）"
+                : (fwInfo.isHs5SosCapable
+                ? "东软单 KZB 族（无 Qisi 服务，与 3110 同源、无 fullmap.kzb，请先点「检测仪表内网连接」核验）"
+                : "非红旗 HS5 车机"))).append("\n");
         sb.append("• 3110 四文件/高清校验：").append(fwInfo.isStrict3110
                 ? "✓ 通过（显示 V14 / 原厂还原 / 中控高清）"
                 : (fwInfo.is3092Family
-                ? "ℹ 3092 原厂已 1920×720 全屏（已自动隐藏 V14 与高清）"
-                : "ℹ 当前版本不适用（已自动隐藏）")).append("\n");
+                ? "ℹ 博泰 Qisi 原厂已 1920×720 全屏（无需也不允许刷 3110 V14）"
+                : "ℹ 需经下方 SOS 探针确认单 KZB 指纹后方可使用")).append("\n");
         sb.append("• SOS 帧率通道 (172.30.100.11)：").append(fwInfo.isHs5SosCapable
                 ? "✓ 适用（3110/3092/3090 共用，支持 30/12 FPS 与 SOS 探针）"
                 : "ℹ 非 HS5 实车（已自动隐藏）").append("\n");

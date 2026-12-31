@@ -95,10 +95,10 @@ public final class Hs5FirmwareCheck {
                 return "✓ 车机：HS5 3110（全功能适配）";
             }
             if (is3092Family) {
-                return "✓ 车机：HS5 " + versionLabel + "（原厂已全屏 · 支持 30FPS）";
+                return "✓ 车机：HS5 " + versionLabel + "（博泰 Qisi · 原厂已全屏 · 支持 30FPS）";
             }
             if (isHs5SosCapable) {
-                return "⚠ 车机：HS5 " + versionLabel + "（支持 30FPS）";
+                return "⚠ 车机：HS5 " + versionLabel + "（东软单 KZB · 支持 30FPS）";
             }
             return "ℹ 通用设备模式（已隐藏车机专属项）";
         }
@@ -252,7 +252,7 @@ public final class Hs5FirmwareCheck {
                 && !isQisi
                 && parsedVersions.size() == 1
                 && parsedVersions.contains("3110");
-        boolean is3092Family = (isQisi && isT1cAcrn)
+        boolean is3092Family = (isQisi && (isT1cAcrn || parsedVersions.contains("3090")))
                 || parsedVersions.contains("3092")
                 || parsedVersions.contains("3212");
         // 严格要求实车 HS5 ACRN 硬件或 HS5 固件版本号，避免平板上安装模拟/测试服务 APK 导致误判！

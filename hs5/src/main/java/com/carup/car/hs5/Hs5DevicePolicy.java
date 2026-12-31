@@ -29,6 +29,7 @@ public final class Hs5DevicePolicy {
     public static final String KEY_CLUSTER_MIRROR_MAIN = "cluster_mirror_main";
     public static final String KEY_CLUSTER_FPS = "cluster_fps";
     public static final String KEY_HUD_FORWARDING = "hud_forwarding_enabled";
+    public static final String KEY_HUD_CALL_FORWARDING = "hud_call_forwarding_enabled";
     public static final String KEY_SCREEN_OFF_GRACE_SEC = "screen_off_grace_seconds_v1";
     public static final String KEY_BT_AUTO_TOGGLE = "bt_auto_toggle_v1";
     public static final String KEY_RETURN_BALL = "carup_return_ball";
@@ -520,6 +521,30 @@ public final class Hs5DevicePolicy {
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_HUD_FORWARDING, enabled)
+                .apply();
+    }
+
+    public static boolean isHudCallForwardingEnabled(Context ctx) {
+        Context c = ctx != null ? ctx.getApplicationContext() : appCtx;
+        if (c == null) {
+            return true;
+        }
+        try {
+            return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_HUD_CALL_FORWARDING, true);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    public static void setHudCallForwardingEnabled(Context ctx, boolean enabled) {
+        if (ctx == null) {
+            return;
+        }
+        ctx.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_HUD_CALL_FORWARDING, enabled)
                 .apply();
     }
 

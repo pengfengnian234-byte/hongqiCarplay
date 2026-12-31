@@ -283,9 +283,12 @@ public final class SosFlashChannel {
      */
     public static ProbeResult probeCluster(Object s, android.content.Context ctx,
                                            GuestSoftApLauncher.Reporter r) {
-        // 参照实现 AbstractC0042x.f()：同一条 set -e 命令、固定 9 行、严格正则校验
-        String merchantCmd = "set -e; sha256sum /usr/lib64/ias/ias-shell.so /usr/bin/cluster-hmi/DashBoard_Main.kzb /usr/libexec/vmdisplay-wayland; "
-                + "md5sum /usr/bin/cluster-hmi/DashBoard_Main.kzb; "
+        // 兼容 3110 单 KZB 与 3090/3092 博泰多 KZB：固定 9 行输出；
+        // 当 DashBoard_Main.kzb 不存在（3092/多 KZB 3090）时输出 MISSING 而非中止探针。
+        String merchantCmd = "set -e; sha256sum /usr/lib64/ias/ias-shell.so; "
+                + "if [ -f /usr/bin/cluster-hmi/DashBoard_Main.kzb ]; then sha256sum /usr/bin/cluster-hmi/DashBoard_Main.kzb; else echo MISSING; fi; "
+                + "sha256sum /usr/libexec/vmdisplay-wayland; "
+                + "if [ -f /usr/bin/cluster-hmi/DashBoard_Main.kzb ]; then md5sum /usr/bin/cluster-hmi/DashBoard_Main.kzb; else echo MISSING; fi; "
                 + "geometry=$(sed -n 's/.*-W[[:space:]]*\\([0-9][0-9]*\\)[[:space:]]*-H[[:space:]]*\\([0-9][0-9]*\\).*/\\1x\\2/p' "
                 + "/usr/lib/systemd/system/wayland_vm.service | head -n 1); "
                 + "test -n \"$geometry\" || geometry=unknown; echo \"$geometry\"; "
@@ -304,13 +307,15 @@ public final class SosFlashChannel {
         for (int i = 0; i < coreLines.length; i++) {
             coreLines[i] = coreLines[i].trim();
         }
-        for (int i = 0; i < 3; i++) {
-            if (!firstTok(coreLines[i]).matches("[a-f0-9]{64}")) {
-                if (r != null) r.log("✗ 仪表文件校验值未读完整");
-                return null;
-            }
+        if (!firstTok(coreLines[0]).matches("[a-f0-9]{64}") || !firstTok(coreLines[2]).matches("[a-f0-9]{64}")) {
+            if (r != null) r.log("✗ 仪表核心文件校验值未读完整");
+            return null;
         }
-        if (!firstTok(coreLines[3]).matches("[a-f0-9]{32}") || !coreLines[4].matches("[0-9]+x[0-9]+")) {
+        String kzbTok = firstTok(coreLines[1]);
+        String kzbMd5Tok = firstTok(coreLines[3]);
+        boolean kzbPresent = kzbTok.matches("[a-f0-9]{64}") && kzbMd5Tok.matches("[a-f0-9]{32}");
+        boolean kzbMissing = "MISSING".equals(kzbTok) && "MISSING".equals(kzbMd5Tok);
+        if ((!kzbPresent && !kzbMissing) || !coreLines[4].matches("[0-9]+x[0-9]+")) {
             if (r != null) r.log("✗ 仪表文件或尺寸配置未读完整");
             return null;
         }
@@ -320,26 +325,28 @@ public final class SosFlashChannel {
                 return null;
             }
         }
-        String iasH = firstTok(coreLines[0]);
-        String kzbH = firstTok(coreLines[1]);
-        String vmdH = firstTok(coreLines[2]);
-        String kzbMd5 = firstTok(coreLines[3]);
-        String geom = coreLines[4];
-        String services = String.join(",", coreLines[5], coreLines[6], coreLines[7], coreLines[8]);
 
-        // v2 扩展探测（3092 多 KZB 与帧率）：参照实现没有这两项，失败不影响上面的强校验结果
+        // 扩展探测（3090/3092 多 KZB：c100_master.kzb + fullmap.kzb + *.kzb 清单 + 帧率）
         boolean hasC100 = false;
+        boolean hasFullMap = false;
+        String kzbFiles = "";
         int fps = 12;
         try {
             GuestSoftApLauncher.Cmd extra = GuestSoftApLauncher.exec(s,
                     "test -f /usr/bin/cluster-hmi/c100_master.kzb && echo PRESENT || echo MISSING; "
+                            + "test -f /usr/bin/cluster-hmi/fullmap.kzb && echo PRESENT || echo MISSING; "
                             + "sed -nE '/^ExecStart=\\/usr\\/libexec\\/vmdisplay-wayland/ s/.*-l[[:space:]]+([0-9]+).*/\\1/p' "
-                            + "/usr/lib/systemd/system/wayland_vm.service 2>/dev/null | head -n 1", r);
+                            + "/usr/lib/systemd/system/wayland_vm.service 2>/dev/null | head -n 1; "
+                            + "ls /usr/bin/cluster-hmi/*.kzb 2>/dev/null | sed 's#.*/##' | tr '\\n' ','", r);
             if (extra.ok() && extra.out != null) {
                 String[] extraLines = extra.out.replace("\r", "").split("\n");
                 hasC100 = extraLines.length > 0 && "PRESENT".equalsIgnoreCase(extraLines[0].trim());
-                if (extraLines.length > 1 && extraLines[1].trim().matches("[0-9]+")) {
-                    fps = Integer.parseInt(extraLines[1].trim());
+                hasFullMap = extraLines.length > 1 && "PRESENT".equalsIgnoreCase(extraLines[1].trim());
+                if (extraLines.length > 2 && extraLines[2].trim().matches("[0-9]+")) {
+                    fps = Integer.parseInt(extraLines[2].trim());
+                }
+                if (extraLines.length > 3) {
+                    kzbFiles = extraLines[3].trim().replaceAll(",+$", "");
                 }
             }
         } catch (Throwable ignored) {
@@ -347,8 +354,7 @@ public final class SosFlashChannel {
 
         // 查询用户初始备份档案状态（仅当存在 DashBoard_Main.kzb 时才有意义）
         String backupStatus = "UNKNOWN";
-        boolean hasDashKzb = kzbH.matches("[a-fA-F0-9]{64}");
-        if (ctx != null && hasDashKzb) {
+        if (ctx != null && kzbPresent) {
             try {
                 StringBuilder stOut = new StringBuilder();
                 int src = runL6Out(s, ctx, "status", stOut, null);
@@ -358,15 +364,30 @@ public final class SosFlashChannel {
                 }
             } catch (Throwable ignored) {
             }
-        } else if (hasC100) {
+        } else if (hasC100 || hasFullMap) {
             backupStatus = "N/A_3092";
         }
 
+        ProbeResult res = buildProbeResult(coreLines, hasC100, hasFullMap, kzbFiles, fps, backupStatus);
+        lastProbe = res;
+        return res;
+    }
+
+    static ProbeResult buildProbeResult(String[] coreLines, boolean hasC100, boolean hasFullMap,
+                                        String kzbFiles, int fps, String backupStatus) {
+        String iasH = firstTok(coreLines[0]);
+        String kzbH = firstTok(coreLines[1]);
+        String vmdH = firstTok(coreLines[2]);
+        String kzbMd5 = firstTok(coreLines[3]);
+        String geom = coreLines[4];
+        String services = String.join(",", coreLines[5], coreLines[6], coreLines[7], coreLines[8]);
+
+        boolean hasDashKzb = kzbH.matches("[a-fA-F0-9]{64}");
         boolean vmdOk = H_VMD.equalsIgnoreCase(vmdH);
         boolean iasOrg = H_IAS_ORG.equalsIgnoreCase(iasH);
         boolean iasFs = H_IAS_FS.equalsIgnoreCase(iasH);
         boolean geomValid = geom.matches("[0-9]+x[0-9]+");
-        boolean is3092MultiKzb = hasC100 && !hasDashKzb;
+        boolean is3092MultiKzb = (hasC100 || hasFullMap) && !hasDashKzb;
         boolean alreadyV14 = hasDashKzb && iasFs && H_KZB_V14.equalsIgnoreCase(kzbH) && vmdOk && "1920x720".equals(geom);
         boolean isFactory3110 = hasDashKzb && iasOrg && H_KZB_ORG.equalsIgnoreCase(kzbH) && vmdOk && "1030x509".equals(geom);
         // 30/12 FPS 帧率修改：3110 / 3092 / 3090 共用同一 vmdisplay-wayland 与 wayland_vm.service！
@@ -376,11 +397,12 @@ public final class SosFlashChannel {
 
         String profileName;
         if (is3092MultiKzb) {
-            profileName = "3092/Qisi 新版多 KZB 仪表（原厂 " + geom + "）";
+            profileName = "3090/3092 博泰多 KZB 仪表（原厂 " + geom
+                    + (hasFullMap ? " · 含 fullmap.kzb" : "") + "）";
         } else if (alreadyV14) {
             profileName = "一键全屏 V14（1920×720）";
         } else if (isFactory3110) {
-            profileName = "3110 原车版本（1030×509）";
+            profileName = "3110/3090 东软单 KZB 原厂（1030×509）";
         } else if (hasDashKzb && iasFs && "985f3be64e16ec29b6018797c391b3c14dc6a7a79427a40936d1a781eb5dd804".equalsIgnoreCase(kzbH) && vmdOk) {
             profileName = "Sport 地图增强样式（" + geom + "）";
         } else if ("5f34bd1a7db68b3b061791855058e4fba4475487b6de45533783a4b3ba4c539b".equalsIgnoreCase(kzbH)) {
@@ -403,7 +425,7 @@ public final class SosFlashChannel {
         } else if ("INVALID".equals(backupStatus)) {
             backupLabel = "初始档案异常（还原用内置原厂档）";
         } else if ("N/A_3092".equals(backupStatus)) {
-            backupLabel = "3092 无需四文件备份";
+            backupLabel = "博泰多 KZB 无需四文件备份";
         } else {
             backupLabel = "未读取";
         }
@@ -413,24 +435,23 @@ public final class SosFlashChannel {
                 .append("仪表状态：").append(profileName)
                 .append(" ｜ 推流 ").append(fps).append(" FPS ｜ 备份：").append(backupLabel)
                 .append("\n服务（weston/cluster/connect/wayland）：").append(services);
+        if (kzbFiles != null && !kzbFiles.isEmpty()) {
+            sum.append("\n仪表 KZB 文件：").append(kzbFiles);
+        }
         if (v14Compatible) {
             sum.append("\n✓ 核心指纹校验通过：支持一键全屏 V14 与 30/12 FPS 推流帧率");
         } else if (is3092MultiKzb && fpsCompatible) {
-            sum.append("\n✓ 3092 通道校验通过：原厂已是 ").append(geom)
+            sum.append("\n✓ 博泰多 KZB 通道校验通过：原厂已是 ").append(geom)
                     .append(" 全屏（无需刷 V14），已开放 30/12 FPS 推流帧率修改");
         } else if (fpsCompatible) {
-            sum.append("\n✓ 探针通过：V14 按原方案流程刷入（安装时校验新四文件）；"
-                    + "30/12 FPS 推流可用");
+            sum.append("\n✓ 探针通过：30/12 FPS 推流可用（未检测到 3110 单 KZB 基线，不建议盲刷 V14）");
         } else {
-            sum.append("\n⚠ 未识别的仪表版本：仍允许按原方案流程刷入，"
-                    + "但请先确认仪表处于运动主题并退出地图界面");
+            sum.append("\n⚠ 未识别的仪表版本：请核对 KZB 清单与固件版本");
         }
 
-        ProbeResult res = new ProbeResult(iasH, kzbH, vmdH, kzbMd5, geom, services,
+        return new ProbeResult(iasH, kzbH, vmdH, kzbMd5, geom, services,
                 fps, backupStatus, profileName, v14Compatible, fpsCompatible,
                 is3092MultiKzb, alreadyV14, sum.toString());
-        lastProbe = res;
-        return res;
     }
 
     private static String firstTok(String line) {
